@@ -9,7 +9,7 @@ from src.predict import load_metrics, predict_offer
 from src.preprocess import ensure_nltk_resources
 
 st.set_page_config(
-    page_title="JobShield — Fake Job & Internship Detector",
+    page_title="JobShield - Fake Job & Internship Offer Detector",
     page_icon="🛡️",
     layout="wide",
 )
@@ -328,7 +328,7 @@ def main() -> None:
 
     st.title("🛡️ JobShield — Fake Job & Internship Offer Detector")
     st.caption(
-        "NLP & Supervised Machine Learning web application built with NLTK, Scikit-learn, and Streamlit."
+        "Detect fake or fraudulent job and internship offers from posting text and red-flag signals."
     )
 
     tab_analyze, tab_overview = st.tabs(["Analyze Offer", "Dataset & Model Metrics"])
