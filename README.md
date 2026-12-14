@@ -2,6 +2,8 @@
 
 JobShield is a BCA final year machine learning project that helps students and job seekers detect potentially fake or fraudulent job and internship offers using Natural Language Processing (NLP) and supervised Machine Learning.
 
+**Live App:** https://jobshieldfakejob.streamlit.app/
+
 ## Tech Stack
 
 - **Python** — Core programming language
