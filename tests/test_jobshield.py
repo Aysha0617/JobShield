@@ -1,0 +1,105 @@
+"""Automated tests for JobShield preprocessing, prediction, and artifacts."""
+
+from __future__ import annotations
+
+import unittest
+
+from app import SAMPLE_GENUINE, SAMPLE_SUSPICIOUS
+from src.predict import (
+    METRICS_PATH,
+    PIPELINE_PATH,
+    classify_risk_level,
+    detect_red_flags,
+    load_metrics,
+    predict_offer,
+)
+from src.preprocess import clean_text, combine_job_fields
+
+
+class TestPreprocessing(unittest.TestCase):
+    def test_clean_text_normalizes_html_urls_and_stopwords(self) -> None:
+        raw = "Hiring &amp; Mentoring! Visit https://example.com or email hr@example.com #PHONE_abc123#"
+        cleaned = clean_text(raw)
+        self.assertIn("hiring", cleaned)
+        self.assertIn("mentoring", cleaned)
+        self.assertIn("urltoken", cleaned)
+        self.assertIn("emailtoken", cleaned)
+        self.assertIn("phonetoken", cleaned)
+        self.assertNotIn("amp", cleaned)
+
+    def test_combine_job_fields_handles_missing_values(self) -> None:
+        combined = combine_job_fields(
+            {"title": "Python Intern", "description": None, "location": float("nan")},
+            benefits="Mentorship",
+        )
+        self.assertEqual(combined, "Python Intern Mentorship")
+
+
+class TestPredictionAndArtifacts(unittest.TestCase):
+    def test_relative_model_paths_exist(self) -> None:
+        self.assertFalse(PIPELINE_PATH.is_absolute())
+        self.assertFalse(METRICS_PATH.is_absolute())
+        self.assertTrue(PIPELINE_PATH.exists())
+        self.assertTrue(METRICS_PATH.exists())
+
+    def test_metrics_structure(self) -> None:
+        metrics = load_metrics()
+        self.assertIsNotNone(metrics)
+        assert metrics is not None
+        self.assertIn("best_model", metrics)
+        self.assertIn("models", metrics)
+        self.assertEqual(metrics.get("dataset_rows"), 17880)
+
+    def test_predict_genuine_and_suspicious_samples(self) -> None:
+        genuine = predict_offer(
+            title=SAMPLE_GENUINE["title"],
+            description=SAMPLE_GENUINE["description"],
+            company_profile=SAMPLE_GENUINE["company_profile"],
+            requirements=SAMPLE_GENUINE["requirements"],
+            benefits=SAMPLE_GENUINE["benefits"],
+            location=SAMPLE_GENUINE["location"],
+            salary_range=SAMPLE_GENUINE["salary_range"],
+            employment_type=SAMPLE_GENUINE["employment_type"],
+            industry=SAMPLE_GENUINE["industry"],
+            has_company_logo=True,
+            has_questions=True,
+        )
+        self.assertFalse(genuine.is_fake)
+        self.assertEqual(genuine.risk_level, "Low Risk")
+
+        suspicious = predict_offer(
+            title=SAMPLE_SUSPICIOUS["title"],
+            description=SAMPLE_SUSPICIOUS["description"],
+            company_profile=SAMPLE_SUSPICIOUS["company_profile"],
+            requirements=SAMPLE_SUSPICIOUS["requirements"],
+            benefits=SAMPLE_SUSPICIOUS["benefits"],
+            location=SAMPLE_SUSPICIOUS["location"],
+            salary_range=SAMPLE_SUSPICIOUS["salary_range"],
+            employment_type=SAMPLE_SUSPICIOUS["employment_type"],
+            industry=SAMPLE_SUSPICIOUS["industry"],
+            has_company_logo=False,
+            has_questions=False,
+        )
+        self.assertTrue(suspicious.is_fake)
+        self.assertEqual(suspicious.risk_level, "High Risk")
+        self.assertGreater(len(suspicious.red_flags), 0)
+
+    def test_predict_offer_rejects_empty_text(self) -> None:
+        with self.assertRaises(ValueError):
+            predict_offer(description="   ")
+
+    def test_detect_red_flags_and_risk_levels(self) -> None:
+        flags = detect_red_flags(
+            "Pay a registration fee via WhatsApp for urgent hiring.",
+            has_company_logo=False,
+            has_questions=False,
+            company_profile="",
+        )
+        self.assertGreaterEqual(len(flags), 5)
+        self.assertEqual(classify_risk_level(0.8), "High Risk")
+        self.assertEqual(classify_risk_level(0.5), "Medium Risk")
+        self.assertEqual(classify_risk_level(0.1), "Low Risk")
+
+
+if __name__ == "__main__":
+    unittest.main()

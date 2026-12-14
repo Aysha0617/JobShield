@@ -1,0 +1,10 @@
+# JobShield - Fake Job and Internship Offer Detector
+# Pinned Python packages for reproducible local & Streamlit Community Cloud deployment.
+
+pandas==3.1.2
+numpy==2.5.5
+nltk==3.10.4
+scikit-learn==1.6.1
+streamlit==1.68.0
+joblib==1.6.0
+openpyxl==3.1.5
