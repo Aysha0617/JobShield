@@ -40,10 +40,51 @@ _NLTK_RESOURCES: tuple[tuple[str, str], ...] = (
     ("corpora/omw-1.4", "omw-1.4"),
 )
 
+_PRESERVED_TOKENS: frozenset[str] = frozenset(
+    {
+        "fee",
+        "rs",
+        "inr",
+        "upi",
+        "moneyamount",
+        "phonenumber",
+        "numbertoken",
+        "urltoken",
+        "emailtoken",
+        "phonetoken",
+    }
+)
+
 _PLACEHOLDER_RE = re.compile(r"#(URL|EMAIL|PHONE)_[a-fA-F0-9]+#")
 _URL_RE = re.compile(r"https?://\S+|www\.\S+", re.IGNORECASE)
 _EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+# Currency & money patterns (kept distinct from general numbers and preserved keywords)
+_SYMBOL_MONEY_RE = re.compile(
+    r"[$₹€£]\s*\d[\d,]*(?:\.\d+)?(?:\s*[kKmM])?"
+    r"(?:\s*[-–to]+\s*[$₹€£]?\s*\d[\d,]*(?:\.\d+)?(?:\s*[kKmM])?)?",
+    re.IGNORECASE,
+)
+_PREFIX_WORD_MONEY_RE = re.compile(
+    r"\b(rs|inr|usd|eur|gbp)\.?\s*\d[\d,]*(?:\.\d+)?(?:\s*[kKmM])?"
+    r"(?:\s*[-–to]+\s*(?:rs|inr|usd|eur|gbp)?\.?\s*\d[\d,]*(?:\.\d+)?(?:\s*[kKmM])?)?\b",
+    re.IGNORECASE,
+)
+_SUFFIX_WORD_MONEY_RE = re.compile(
+    r"\b\d[\d,]*(?:\.\d+)?(?:\s*[kKmM])?(?:\s*[-–]\s*\d[\d,]*(?:\.\d+)?(?:\s*[kKmM])?)?"
+    r"\s*(rs|inr|usd|eur|gbp)\b",
+    re.IGNORECASE,
+)
+
+# Phone numbers: +country prefixes, parenthesized area codes, 3-group separated numbers, or 10-12 digits
+_PHONE_RE = re.compile(
+    r"(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,5}\)[\s.-]?\d{3,5}[\s.-]?\d{3,4}"
+    r"|\b\d{3,5}[\s.-]\d{3,4}[\s.-]\d{3,4}\b"
+    r"|\+\d{8,15}\b"
+    r"|\b\d{10,12}\b)"
+)
+_NUMBER_RE = re.compile(r"\b\d+(?:[.,:/-]\d+)*[kKmM]?\b")
 _NON_ALPHA_RE = re.compile(r"[^a-z\s]")
 _WHITESPACE_RE = re.compile(r"\s+")
 
@@ -91,7 +132,7 @@ def ensure_nltk_resources() -> None:
 @lru_cache(maxsize=1)
 def _get_stop_words() -> frozenset[str]:
     ensure_nltk_resources()
-    return frozenset(stopwords.words("english"))
+    return frozenset(stopwords.words("english")) - _PRESERVED_TOKENS
 
 
 @lru_cache(maxsize=1)
@@ -121,8 +162,22 @@ def combine_job_fields(
     return " ".join(part for part in parts if part)
 
 
+def _replace_numbers_and_currency(text: str) -> str:
+    """Normalize currency amounts, phone numbers, and standalone numbers into tokens."""
+    normalized = _SYMBOL_MONEY_RE.sub(" moneyamount ", text)
+    normalized = _PREFIX_WORD_MONEY_RE.sub(
+        lambda m: f" {m.group(1).lower()} moneyamount ", normalized
+    )
+    normalized = _SUFFIX_WORD_MONEY_RE.sub(
+        lambda m: f" moneyamount {m.group(1).lower()} ", normalized
+    )
+    normalized = _PHONE_RE.sub(" phonenumber ", normalized)
+    normalized = _NUMBER_RE.sub(" numbertoken ", normalized)
+    return normalized
+
+
 def clean_text(text: object) -> str:
-    """Clean, tokenize, remove stopwords, and lemmatize job posting text."""
+    """Clean, normalize numbers/currency, tokenize, remove stopwords, and lemmatize."""
     raw = _safe_str(text)
     if not raw:
         return ""
@@ -134,6 +189,7 @@ def clean_text(text: object) -> str:
     normalized = _URL_RE.sub(" urltoken ", normalized)
     normalized = _EMAIL_RE.sub(" emailtoken ", normalized)
     normalized = _HTML_TAG_RE.sub(" ", normalized)
+    normalized = _replace_numbers_and_currency(normalized)
     normalized = normalized.lower()
     normalized = _NON_ALPHA_RE.sub(" ", normalized)
     normalized = _WHITESPACE_RE.sub(" ", normalized).strip()
@@ -145,11 +201,12 @@ def clean_text(text: object) -> str:
     lemmatizer = _get_lemmatizer()
 
     tokens = word_tokenize(normalized)
-    cleaned_tokens = [
-        lemmatizer.lemmatize(token)
-        for token in tokens
-        if len(token) > 1 and token not in stop_words
-    ]
+    cleaned_tokens: list[str] = []
+    for token in tokens:
+        if token in _PRESERVED_TOKENS:
+            cleaned_tokens.append(token)
+        elif len(token) > 1 and token not in stop_words:
+            cleaned_tokens.append(lemmatizer.lemmatize(token))
     return " ".join(cleaned_tokens)
 
 

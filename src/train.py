@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import html
 import json
+import re
+import shutil
 from pathlib import Path
 from typing import Any
 
 import joblib
+import numpy as np
 import pandas as pd
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -20,7 +24,7 @@ from sklearn.metrics import (
     recall_score,
     roc_auc_score,
 )
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import StratifiedKFold, cross_validate, train_test_split
 from sklearn.naive_bayes import MultinomialNB
 from sklearn.pipeline import Pipeline
 from sklearn.svm import LinearSVC
@@ -39,6 +43,9 @@ PROCESSED_DATA_PATH = ROOT_DIR / "data" / "processed" / "cleaned_jobs.csv"
 MODEL_DIR = ROOT_DIR / "models"
 PIPELINE_PATH = MODEL_DIR / "jobshield_pipeline.joblib"
 METRICS_PATH = MODEL_DIR / "metrics.json"
+BASELINE_METRICS_PATH = MODEL_DIR / "metrics_baseline.json"
+
+_DEDUP_CLEAN_RE = re.compile(r"[^a-z0-9]+")
 
 
 def build_candidate_pipelines() -> dict[str, Pipeline]:
@@ -84,6 +91,61 @@ def build_candidate_pipelines() -> dict[str, Pipeline]:
                 ("clf", MultinomialNB(alpha=0.5)),
             ]
         ),
+    }
+
+
+def _normalize_for_dedup(value: object) -> str:
+    if value is None or pd.isna(value):
+        return ""
+    text = html.unescape(str(value)).lower().strip()
+    return _DEDUP_CLEAN_RE.sub(" ", text).strip()
+
+
+def deduplicate_postings(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+    """Remove exact and near-duplicate postings based on normalized title + description."""
+    working = df.copy()
+    working["_dedup_title"] = working["title"].map(_normalize_for_dedup)
+    working["_dedup_desc"] = working["description"].map(_normalize_for_dedup)
+
+    before_count = len(working)
+    deduped = working.drop_duplicates(
+        subset=["_dedup_title", "_dedup_desc"], keep="first"
+    ).drop(columns=["_dedup_title", "_dedup_desc"])
+    removed_count = before_count - len(deduped)
+    return deduped.reset_index(drop=True), removed_count
+
+
+def run_cross_validation(
+    pipeline: Pipeline,
+    x_train: pd.Series,
+    y_train: pd.Series,
+    n_splits: int = 5,
+) -> dict[str, float]:
+    """Run StratifiedKFold cross-validation and return mean/std metrics."""
+    cv = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=42)
+    scores = cross_validate(
+        pipeline,
+        x_train,
+        y_train,
+        cv=cv,
+        scoring={
+            "accuracy": "accuracy",
+            "precision_fake": "precision",
+            "recall_fake": "recall",
+            "f1_fake": "f1",
+            "roc_auc": "roc_auc",
+        },
+        n_jobs=1,
+    )
+    return {
+        "cv_accuracy_mean": round(float(np.mean(scores["test_accuracy"])), 4),
+        "cv_precision_fake_mean": round(float(np.mean(scores["test_precision_fake"])), 4),
+        "cv_precision_fake_std": round(float(np.std(scores["test_precision_fake"])), 4),
+        "cv_recall_fake_mean": round(float(np.mean(scores["test_recall_fake"])), 4),
+        "cv_recall_fake_std": round(float(np.std(scores["test_recall_fake"])), 4),
+        "cv_f1_fake_mean": round(float(np.mean(scores["test_f1_fake"])), 4),
+        "cv_f1_fake_std": round(float(np.std(scores["test_f1_fake"])), 4),
+        "cv_roc_auc_mean": round(float(np.mean(scores["test_roc_auc"])), 4),
     }
 
 
@@ -136,20 +198,40 @@ def load_raw_dataset(path: Path) -> pd.DataFrame:
     return pd.read_csv(path)
 
 
+def backup_baseline_metrics(
+    metrics_path: Path = METRICS_PATH,
+    baseline_path: Path = BASELINE_METRICS_PATH,
+) -> None:
+    """Save existing metrics.json as metrics_baseline.json if not already backed up."""
+    if metrics_path.exists() and not baseline_path.exists():
+        baseline_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(metrics_path, baseline_path)
+        print(f"Backed up previous metrics to {baseline_path}")
+
+
 def train_and_save(
     raw_data_path: Path | None = None,
     processed_data_path: Path = PROCESSED_DATA_PATH,
     pipeline_path: Path = PIPELINE_PATH,
     metrics_path: Path = METRICS_PATH,
+    baseline_metrics_path: Path = BASELINE_METRICS_PATH,
 ) -> dict[str, Any]:
-    """Load dataset, preprocess text, compare models, and persist the best pipeline."""
+    """Load dataset, deduplicate, preprocess text, run 5-fold CV, and save best pipeline."""
+    backup_baseline_metrics(metrics_path, baseline_metrics_path)
     resolved_path = resolve_raw_data_path(raw_data_path)
 
     print(f"Loading raw dataset from {resolved_path}...")
     raw_df = load_raw_dataset(resolved_path)
+    raw_row_count = int(len(raw_df))
+
+    dedup_df, duplicates_removed = deduplicate_postings(raw_df)
+    print(
+        f"Removed {duplicates_removed} exact/near-duplicate postings "
+        f"({raw_row_count} -> {len(dedup_df)} rows)."
+    )
 
     print("Preprocessing text fields with NLTK...")
-    processed_df = preprocess_dataframe(raw_df)
+    processed_df = preprocess_dataframe(dedup_df)
     processed_df = processed_df[processed_df["cleaned_text"].str.len() > 0].copy()
 
     processed_data_path.parent.mkdir(parents=True, exist_ok=True)
@@ -169,23 +251,33 @@ def train_and_save(
     comparison: dict[str, dict[str, Any]] = {}
     best_name = ""
     best_pipeline: Pipeline | None = None
-    best_f1 = -1.0
+    best_cv_f1 = -1.0
 
     for name, pipeline in candidates.items():
-        print(f"Training {name}...")
+        print(f"Running 5-fold StratifiedKFold CV for {name}...")
+        cv_metrics = run_cross_validation(pipeline, x_train, y_train, n_splits=5)
+
+        print(f"Fitting {name} on full training split...")
         pipeline.fit(x_train, y_train)
-        metrics = evaluate_pipeline(pipeline, x_test, y_test)
-        comparison[name] = metrics
+        test_metrics = evaluate_pipeline(pipeline, x_test, y_test)
+        combined_metrics = {**cv_metrics, **test_metrics}
+        comparison[name] = combined_metrics
+
         print(
-            f"  -> Accuracy: {metrics['accuracy']:.4f} | "
-            f"Precision: {metrics['precision_fake']:.4f} | "
-            f"Recall: {metrics['recall_fake']:.4f} | "
-            f"F1 (Fake): {metrics['f1_fake']:.4f} | "
-            f"ROC-AUC: {metrics['roc_auc']:.4f}"
+            f"  -> 5-Fold CV Mean | Precision (Fake): {cv_metrics['cv_precision_fake_mean']:.4f} | "
+            f"Recall (Fake): {cv_metrics['cv_recall_fake_mean']:.4f} | "
+            f"F1 (Fake): {cv_metrics['cv_f1_fake_mean']:.4f}"
+        )
+        print(
+            f"  -> Held-Out Test  | Accuracy: {test_metrics['accuracy']:.4f} | "
+            f"Precision: {test_metrics['precision_fake']:.4f} | "
+            f"Recall: {test_metrics['recall_fake']:.4f} | "
+            f"F1 (Fake): {test_metrics['f1_fake']:.4f} | "
+            f"ROC-AUC: {test_metrics['roc_auc']:.4f}"
         )
 
-        if metrics["f1_fake"] > best_f1:
-            best_f1 = metrics["f1_fake"]
+        if cv_metrics["cv_f1_fake_mean"] > best_cv_f1:
+            best_cv_f1 = cv_metrics["cv_f1_fake_mean"]
             best_name = name
             best_pipeline = pipeline
 
@@ -196,6 +288,9 @@ def train_and_save(
 
     summary = {
         "best_model": best_name,
+        "cv_folds": 5,
+        "raw_rows": raw_row_count,
+        "duplicates_removed": int(duplicates_removed),
         "dataset_rows": int(len(processed_df)),
         "train_rows": int(len(x_train)),
         "test_rows": int(len(x_test)),
@@ -205,7 +300,7 @@ def train_and_save(
     }
     metrics_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
-    print(f"\nBest model: {best_name} (F1 Fake = {best_f1:.4f})")
+    print(f"\nBest model (by 5-fold CV Fake F1): {best_name} (CV F1 Fake = {best_cv_f1:.4f})")
     print(f"Saved trained pipeline to {pipeline_path}")
     print(f"Saved evaluation metrics to {metrics_path}")
     return summary

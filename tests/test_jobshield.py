@@ -27,6 +27,16 @@ class TestPreprocessing(unittest.TestCase):
         self.assertIn("phonetoken", cleaned)
         self.assertNotIn("amp", cleaned)
 
+    def test_clean_text_preserves_currency_numbers_and_keywords(self) -> None:
+        raw = "Pay Rs. 999 fee via UPI or $50,000 salary, 25000 INR. Call +91 9876543210!"
+        cleaned = clean_text(raw)
+        self.assertIn("rs", cleaned)
+        self.assertIn("fee", cleaned)
+        self.assertIn("upi", cleaned)
+        self.assertIn("inr", cleaned)
+        self.assertIn("moneyamount", cleaned)
+        self.assertIn("phonenumber", cleaned)
+
     def test_combine_job_fields_handles_missing_values(self) -> None:
         combined = combine_job_fields(
             {"title": "Python Intern", "description": None, "location": float("nan")},
@@ -48,7 +58,11 @@ class TestPredictionAndArtifacts(unittest.TestCase):
         assert metrics is not None
         self.assertIn("best_model", metrics)
         self.assertIn("models", metrics)
-        self.assertEqual(metrics.get("dataset_rows"), 17880)
+        self.assertEqual(metrics.get("raw_rows"), 17880)
+        self.assertEqual(metrics.get("dataset_rows"), 15442)
+        self.assertEqual(metrics.get("cv_folds"), 5)
+        best_stats = metrics["models"][metrics["best_model"]]
+        self.assertIn("cv_f1_fake_mean", best_stats)
 
     def test_predict_genuine_and_suspicious_samples(self) -> None:
         genuine = predict_offer(
