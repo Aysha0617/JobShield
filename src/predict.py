@@ -103,6 +103,44 @@ _WEIGHTED_RED_FLAG_PATTERNS: tuple[tuple[str, int, re.Pattern[str]], ...] = (
             re.IGNORECASE,
         ),
     ),
+    (
+        "Requests personal identity details (ID copy, DOB, home address, or passport) before any interview",
+        25,
+        re.compile(
+            r"\b(?:"
+            r"copy of (?:your )?(?:id|identity|passport|license|aadhaar|pan)"
+            r"|id copy|passport(?: copy| scan)?|date of birth|home address"
+            r"|full name(?:,| and) (?:home )?address"
+            r"|(?:send|share|submit|provide)\b[^.\n]{0,60}\b(?:date of birth|home address|passport|copy of (?:your )?id)\b"
+            r")\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Conducts interview or hiring only through WhatsApp, Telegram, or text chat",
+        20,
+        re.compile(
+            r"\b(?:"
+            r"(?:interview|hiring|screening|selection)\b[^.\n]{0,50}\b(?:whatsapp|telegram|text(?:\s+chat)?\s+only|chat\s+only)\b"
+            r"|(?:whatsapp|telegram)\s+(?:text|chat)?\s*only"
+            r"|(?:text|chat)[- ]only\s+(?:interview|hiring|screening)"
+            r")\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+_UNSOLICITED_PROFILE_RE = re.compile(
+    r"\b(?:found|saw|came across|shortlisted|reviewed)\s+your\s+(?:profile|resume|cv)\b",
+    re.IGNORECASE,
+)
+_HIGH_USD_SALARY_RE = re.compile(
+    r"(?:\$\s*(?:[2-9],?\d{3}|\d{2,},?\d{3})\b|\b(?:[2-9],?\d{3}|\d{2,},?\d{3})\s*(?:usd|dollars)\b)",
+    re.IGNORECASE,
+)
+_REMOTE_ROLE_RE = re.compile(r"\b(remote|work from home|wfh)\b", re.IGNORECASE)
+_NAMED_COMPANY_RE = re.compile(
+    r"\b(?:at|with|for|join)\s+[A-Z][A-Za-z0-9&.\- ]+(?:Inc\.?|Ltd\.?|Pvt\.?|LLC|Labs|Systems|Technologies|Solutions|Corp\.?)\b"
 )
 
 _METADATA_FLAG_WEIGHTS: dict[str, int] = {
@@ -170,6 +208,21 @@ def evaluate_red_flags(
         for message, weight, pattern in _WEIGHTED_RED_FLAG_PATTERNS
         if pattern.search(raw_text)
     ]
+
+    if _UNSOLICITED_PROFILE_RE.search(raw_text) and (
+        _HIGH_USD_SALARY_RE.search(raw_text)
+        or (
+            _REMOTE_ROLE_RE.search(raw_text)
+            and not company_profile.strip()
+            and not _NAMED_COMPANY_RE.search(raw_text)
+        )
+    ):
+        details.append(
+            (
+                "Unsolicited profile-found outreach with very high USD pay or remote role lacking company name",
+                15,
+            )
+        )
 
     effective_desc = raw_text if description is None else description
     if not company_profile.strip() and len(effective_desc.strip()) < _SHORT_DESCRIPTION_LENGTH:

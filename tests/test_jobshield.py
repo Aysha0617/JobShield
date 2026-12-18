@@ -262,6 +262,60 @@ class TestPredictionAndArtifacts(unittest.TestCase):
         self.assertEqual(compute_risk_score(1.0, 100), 100)
         self.assertEqual(classify_risk_level(compute_risk_score(0.4, 70)), "Medium Risk")
 
+    def test_identity_request_chat_only_and_unsolicited_outreach_flags(self) -> None:
+        linkedin_scam = (
+            "Hello, I'm Priya from Talent Acquisition. We found your profile on LinkedIn. "
+            "Role: Remote Data Analyst, $4,000 per month, flexible hours. Please send your "
+            "full name, address, date of birth and a copy of your ID for contract preparation. "
+            "We will conduct the interview over WhatsApp text only."
+        )
+        res = predict_offer(title="Remote Data Analyst", description=linkedin_scam)
+        self.assertIn(res.risk_level, {"Medium Risk", "High Risk"})
+        self.assertGreaterEqual(res.risk_score, 35)
+        self.assertGreaterEqual(res.red_flag_score, 60)
+        flag_weights = dict(res.red_flag_details)
+        self.assertEqual(
+            flag_weights.get(
+                "Requests personal identity details (ID copy, DOB, home address, or passport) before any interview"
+            ),
+            25,
+        )
+        self.assertEqual(
+            flag_weights.get(
+                "Conducts interview or hiring only through WhatsApp, Telegram, or text chat"
+            ),
+            20,
+        )
+        self.assertEqual(
+            flag_weights.get(
+                "Unsolicited profile-found outreach with very high USD pay or remote role lacking company name"
+            ),
+            15,
+        )
+
+    def test_genuine_joining_id_and_google_meet_stay_low_risk(self) -> None:
+        genuine_res = predict_offer(
+            title="Software Engineering Intern",
+            company_profile=(
+                "Acme Cloud Labs builds developer observability tools in Bengaluru and mentors "
+                "university interns each semester."
+            ),
+            description=(
+                "We are looking for a Software Engineering Intern to join our backend platform team. "
+                "You will collaborate with senior engineers to build Python APIs and write unit tests. "
+                "Shortlisted candidates will attend a technical interview over Google Meet followed by "
+                "an engineering manager discussion. Once selected, please bring your ID proof on joining "
+                "for HR onboarding."
+            ),
+            requirements="Pursuing BCA or B.Sc. CS with Python and Git skills.",
+            benefits="Monthly stipend and mentorship.",
+            has_company_logo=True,
+            has_questions=True,
+        )
+        self.assertEqual(genuine_res.risk_level, "Low Risk")
+        self.assertFalse(genuine_res.is_fake)
+        self.assertEqual(genuine_res.red_flags, [])
+
 
 if __name__ == "__main__":
     unittest.main()
