@@ -9,8 +9,11 @@ env/
 # Jupyter Notebook checkpoints
 .ipynb_checkpoints/
 
-# Whole data folder & local NLTK cache (datasets are excluded from GitHub; trained models stay in models/)
-data/
+# Large datasets & local NLTK cache (keep small indian_scams.csv tracked)
+data/processed/
+data/raw/*
+!data/raw/.gitkeep
+!data/raw/indian_scams.csv
 nltk_data/
 
 # OS & editor files

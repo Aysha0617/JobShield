@@ -88,9 +88,11 @@ class TestPredictionAndArtifacts(unittest.TestCase):
         assert metrics is not None
         self.assertIn("best_model", metrics)
         self.assertIn("models", metrics)
-        self.assertEqual(metrics.get("raw_rows"), 17880)
-        self.assertEqual(metrics.get("dataset_rows"), 15442)
+        self.assertEqual(metrics.get("raw_rows"), 18180)
+        self.assertEqual(metrics.get("dataset_rows"), 15742)
         self.assertEqual(metrics.get("cv_folds"), 5)
+        self.assertIn("original_test_metrics", metrics)
+        self.assertIn("indian_test_metrics", metrics)
         best_stats = metrics["models"][metrics["best_model"]]
         self.assertIn("cv_f1_fake_mean", best_stats)
         self.assertIn("decision_threshold", metrics)
@@ -151,6 +153,18 @@ class TestPredictionAndArtifacts(unittest.TestCase):
         self.assertTrue(suspicious.is_fake)
         self.assertEqual(suspicious.risk_level, "High Risk")
         self.assertGreater(len(suspicious.red_flags), 0)
+
+        indian_scam = predict_offer(
+            title="Veetla Irundhu Part Time Job - Daily Earn",
+            description=(
+                "Urgent velaivaippu! No interview, direct joining. Registration fee Rs. 599 "
+                "UPI (hrpay@okaxis) la pay pannunga and screenshot WhatsApp +91 9876543210 ku anupunga."
+            ),
+            company_profile="",
+            has_company_logo=False,
+            has_questions=False,
+        )
+        self.assertTrue(indian_scam.is_fake)
 
     def test_predict_offer_rejects_empty_text(self) -> None:
         with self.assertRaises(ValueError):

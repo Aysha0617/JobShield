@@ -72,6 +72,11 @@ python -m streamlit run app.py
 python -m unittest discover -s tests -v
 ```
 
+## Datasets
+
+- **Original Dataset (`data/raw/fake_job_postings.csv.xlsx`):** 17,880 public job postings (`15,442` unique rows after deduplicating `title` + `description`).
+- **Indian Job & Internship Samples (`data/raw/indian_scams.csv`):** 300 **self-created** synthetic samples (`150` fake + `150` genuine) added to cover Indian student and job-seeker contexts such as WhatsApp/Telegram recruiting, UPI registration fees, work-from-home typing scams, fake offer letters, security deposits, and Tamil/Tanglish scam messages, merged via a `source` column during training.
+
 ## Model Performance
 
 Trained on 17,880 job postings (17,014 real / 866 fake; 80/20 stratified split):

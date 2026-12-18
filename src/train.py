@@ -42,6 +42,7 @@ from src.preprocess import (
 ROOT_DIR = Path(__file__).resolve().parent.parent
 RAW_DATA_DIR = ROOT_DIR / "data" / "raw"
 RAW_DATA_PATH = RAW_DATA_DIR / "fake_job_postings.csv"
+INDIAN_DATA_PATH = RAW_DATA_DIR / "indian_scams.csv"
 RAW_DATA_CANDIDATES: tuple[Path, ...] = (
     RAW_DATA_DIR / "fake_job_postings.csv",
     RAW_DATA_DIR / "fake_job_postings.csv.xlsx",
@@ -270,7 +271,7 @@ def evaluate_pipeline(
 
 
 def resolve_raw_data_path(raw_data_path: Path | None = None) -> Path:
-    """Locate the raw dataset file (.csv or .xlsx) inside data/raw/."""
+    """Locate the primary raw dataset file (.csv or .xlsx) inside data/raw/."""
     if raw_data_path is not None and raw_data_path.exists():
         return raw_data_path
     for candidate in RAW_DATA_CANDIDATES:
@@ -278,7 +279,10 @@ def resolve_raw_data_path(raw_data_path: Path | None = None) -> Path:
             return candidate
     if RAW_DATA_DIR.exists():
         for pattern in ("*.csv", "*.xlsx"):
-            matches = sorted(RAW_DATA_DIR.glob(pattern))
+            matches = [
+                p for p in sorted(RAW_DATA_DIR.glob(pattern))
+                if p.name != INDIAN_DATA_PATH.name
+            ]
             if matches:
                 return matches[0]
     expected = raw_data_path or RAW_DATA_PATH
@@ -303,44 +307,98 @@ def backup_baseline_metrics(
         print(f"Backed up previous metrics to {baseline_path}")
 
 
+def _split_source_stratified(
+    feature_df: pd.DataFrame,
+    *,
+    test_size: float = 0.2,
+    random_state: int = 42,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Series, pd.Series]:
+    """Split each data source 80/20 stratified so source subsets stay comparable."""
+    train_parts: list[pd.DataFrame] = []
+    test_parts: list[pd.DataFrame] = []
+    y_train_parts: list[pd.Series] = []
+    y_test_parts: list[pd.Series] = []
+    test_source_parts: list[pd.Series] = []
+
+    for source_name, group in feature_df.groupby("source", sort=False):
+        x_part = group[list(MODEL_FEATURE_COLS)]
+        y_part = group["fraudulent"].astype(int)
+        x_tr, x_te, y_tr, y_te = train_test_split(
+            x_part, y_part, test_size=test_size, random_state=random_state, stratify=y_part
+        )
+        train_parts.append(x_tr)
+        test_parts.append(x_te)
+        y_train_parts.append(y_tr)
+        y_test_parts.append(y_te)
+        test_source_parts.append(pd.Series(source_name, index=x_te.index))
+
+    return (
+        pd.concat(train_parts, axis=0),
+        pd.concat(test_parts, axis=0),
+        pd.concat(y_train_parts, axis=0),
+        pd.concat(y_test_parts, axis=0),
+        pd.concat(test_source_parts, axis=0),
+    )
+
+
 def train_and_save(
     raw_data_path: Path | None = None,
+    indian_data_path: Path | None = INDIAN_DATA_PATH,
     processed_data_path: Path = PROCESSED_DATA_PATH,
     pipeline_path: Path = PIPELINE_PATH,
     metrics_path: Path = METRICS_PATH,
     baseline_metrics_path: Path = BASELINE_METRICS_PATH,
 ) -> dict[str, Any]:
-    """Load dataset, deduplicate, engineer features, tune threshold via 5-fold CV, and save."""
+    """Load datasets, deduplicate, merge sources, tune threshold via 5-fold CV, and save."""
     backup_baseline_metrics(metrics_path, baseline_metrics_path)
     resolved_path = resolve_raw_data_path(raw_data_path)
 
-    print(f"Loading raw dataset from {resolved_path}...")
-    raw_df = load_raw_dataset(resolved_path)
-    raw_row_count = int(len(raw_df))
-
-    dedup_df, duplicates_removed = deduplicate_postings(raw_df)
+    print(f"Loading original dataset from {resolved_path}...")
+    orig_raw_df = load_raw_dataset(resolved_path)
+    if "source" not in orig_raw_df.columns:
+        orig_raw_df["source"] = "original"
+    orig_raw_count = int(len(orig_raw_df))
+    orig_dedup_df, orig_dups_removed = deduplicate_postings(orig_raw_df)
     print(
-        f"Removed {duplicates_removed} exact/near-duplicate postings "
-        f"({raw_row_count} -> {len(dedup_df)} rows)."
+        f"Original dataset deduplicated: {orig_raw_count} -> {len(orig_dedup_df)} rows "
+        f"({orig_dups_removed} duplicates removed)."
     )
 
+    source_frames = [orig_dedup_df]
+    indian_raw_count = 0
+    indian_dups_removed = 0
+    if indian_data_path is not None and indian_data_path.exists():
+        print(f"Loading Indian dataset from {indian_data_path}...")
+        indian_raw_df = load_raw_dataset(indian_data_path)
+        if "source" not in indian_raw_df.columns:
+            indian_raw_df["source"] = "indian_scams"
+        indian_raw_count = int(len(indian_raw_df))
+        indian_dedup_df, indian_dups_removed = deduplicate_postings(indian_raw_df)
+        print(
+            f"Indian dataset deduplicated: {indian_raw_count} -> {len(indian_dedup_df)} rows "
+            f"({indian_dups_removed} duplicates removed)."
+        )
+        source_frames.append(indian_dedup_df)
+
+    merged_df = pd.concat(source_frames, ignore_index=True)
+    raw_row_count = orig_raw_count + indian_raw_count
+    duplicates_removed = orig_dups_removed + indian_dups_removed
+
     print("Preprocessing text fields and building structured features...")
-    processed_df = preprocess_dataframe(dedup_df)
+    processed_df = preprocess_dataframe(merged_df)
     processed_df = processed_df[processed_df["cleaned_text"].str.len() > 0].copy()
     feature_df = build_feature_dataframe(processed_df)
 
     processed_data_path.parent.mkdir(parents=True, exist_ok=True)
-    processed_df[["job_id", "cleaned_text", "fraudulent"]].to_csv(
+    processed_df[["job_id", "source", "cleaned_text", "fraudulent"]].to_csv(
         processed_data_path, index=False
     )
     print(f"Saved processed dataset ({len(processed_df)} rows) to {processed_data_path}")
 
-    x = feature_df[list(MODEL_FEATURE_COLS)]
-    y = feature_df["fraudulent"].astype(int)
-
-    x_train, x_test, y_train, y_test = train_test_split(
-        x, y, test_size=0.2, random_state=42, stratify=y
+    x_train, x_test, y_train, y_test, test_sources = _split_source_stratified(
+        feature_df, test_size=0.2, random_state=42
     )
+    y = feature_df["fraudulent"].astype(int)
 
     candidates = build_candidate_pipelines()
     comparison: dict[str, dict[str, Any]] = {}
@@ -369,14 +427,13 @@ def train_and_save(
             f"F1 (Fake): {cv_metrics['cv_f1_fake_mean']:.4f}"
         )
         print(
-            f"  -> Held-Out Test   (t={threshold:.2f}) | Accuracy: {test_metrics['accuracy']:.4f} | "
+            f"  -> Combined Test   (t={threshold:.2f}) | Accuracy: {test_metrics['accuracy']:.4f} | "
             f"Precision: {test_metrics['precision_fake']:.4f} | "
             f"Recall: {test_metrics['recall_fake']:.4f} | "
             f"F1 (Fake): {test_metrics['f1_fake']:.4f} | "
             f"ROC-AUC: {test_metrics['roc_auc']:.4f}"
         )
 
-        # Prefer models meeting CV Precision >= 0.85, ranked by CV Fake F1 then CV Fake Recall.
         meets_precision = 1.0 if cv_metrics["cv_precision_fake_mean"] >= 0.85 else 0.0
         candidate_score = (
             meets_precision,
@@ -390,6 +447,49 @@ def train_and_save(
             best_threshold = threshold
 
     assert best_pipeline is not None
+
+    orig_mask = test_sources == "original"
+    indian_mask = test_sources == "indian_scams"
+
+    original_test_metrics = (
+        evaluate_pipeline(
+            best_pipeline,
+            x_test.loc[orig_mask],
+            y_test.loc[orig_mask],
+            threshold=best_threshold,
+        )
+        if orig_mask.any()
+        else None
+    )
+    indian_test_metrics = (
+        evaluate_pipeline(
+            best_pipeline,
+            x_test.loc[indian_mask],
+            y_test.loc[indian_mask],
+            threshold=best_threshold,
+        )
+        if indian_mask.any()
+        else None
+    )
+
+    if original_test_metrics:
+        print(
+            f"\nOriginal Test Set ({int(orig_mask.sum())} rows) | "
+            f"Acc: {original_test_metrics['accuracy']:.4f} | "
+            f"Precision: {original_test_metrics['precision_fake']:.4f} | "
+            f"Recall: {original_test_metrics['recall_fake']:.4f} | "
+            f"F1: {original_test_metrics['f1_fake']:.4f} | "
+            f"CM: {original_test_metrics['confusion_matrix']}"
+        )
+    if indian_test_metrics:
+        print(
+            f"Indian Test Set   ({int(indian_mask.sum())} rows)   | "
+            f"Acc: {indian_test_metrics['accuracy']:.4f} | "
+            f"Precision: {indian_test_metrics['precision_fake']:.4f} | "
+            f"Recall: {indian_test_metrics['recall_fake']:.4f} | "
+            f"F1: {indian_test_metrics['f1_fake']:.4f} | "
+            f"CM: {indian_test_metrics['confusion_matrix']}"
+        )
 
     pipeline_path.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(best_pipeline, pipeline_path)
@@ -405,6 +505,9 @@ def train_and_save(
         "test_rows": int(len(x_test)),
         "fake_count": int((y == 1).sum()),
         "real_count": int((y == 0).sum()),
+        "source_counts": {str(k): int(v) for k, v in feature_df["source"].value_counts().items()},
+        "original_test_metrics": original_test_metrics,
+        "indian_test_metrics": indian_test_metrics,
         "models": comparison,
     }
     metrics_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
