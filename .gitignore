@@ -9,8 +9,9 @@ env/
 # Jupyter Notebook checkpoints
 .ipynb_checkpoints/
 
-# Whole data folder (datasets are excluded from GitHub; trained models stay in models/)
+# Whole data folder & local NLTK cache (datasets are excluded from GitHub; trained models stay in models/)
 data/
+nltk_data/
 
 # OS & editor files
 .DS_Store

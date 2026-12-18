@@ -33,11 +33,11 @@ TEXT_FIELDS: tuple[str, ...] = (
 )
 
 _NLTK_RESOURCES: tuple[tuple[str, str], ...] = (
-    ("tokenizers/punkt_tab", "punkt_tab"),
-    ("tokenizers/punkt", "punkt"),
     ("corpora/stopwords", "stopwords"),
     ("corpora/wordnet", "wordnet"),
     ("corpora/omw-1.4", "omw-1.4"),
+    ("tokenizers/punkt", "punkt"),
+    ("tokenizers/punkt_tab", "punkt_tab"),
 )
 
 _PRESERVED_TOKENS: frozenset[str] = frozenset(
@@ -52,6 +52,28 @@ _PRESERVED_TOKENS: frozenset[str] = frozenset(
         "urltoken",
         "emailtoken",
         "phonetoken",
+    }
+)
+
+# Safe fallback English stopword set used if NLTK corpora cannot be downloaded at runtime.
+_BUILTIN_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "a", "about", "above", "after", "again", "against", "ain", "all", "am", "an",
+        "and", "any", "are", "aren", "as", "at", "be", "because", "been", "before",
+        "being", "below", "between", "both", "but", "by", "can", "couldn", "d", "did",
+        "didn", "do", "does", "doesn", "doing", "don", "down", "during", "each", "few",
+        "for", "from", "further", "had", "hadn", "has", "hasn", "have", "haven",
+        "having", "he", "her", "here", "hers", "herself", "him", "himself", "his",
+        "how", "i", "if", "in", "into", "is", "isn", "it", "its", "itself", "just",
+        "ll", "m", "ma", "me", "mightn", "more", "most", "mustn", "my", "myself",
+        "needn", "no", "nor", "not", "now", "o", "of", "off", "on", "once", "only",
+        "or", "other", "our", "ours", "ourselves", "out", "over", "own", "re", "s",
+        "same", "shan", "she", "should", "shouldn", "so", "some", "such", "t", "than",
+        "that", "the", "their", "theirs", "them", "themselves", "then", "there", "these",
+        "they", "this", "those", "through", "to", "too", "under", "until", "up", "ve",
+        "very", "was", "wasn", "we", "were", "weren", "what", "when", "where", "which",
+        "while", "who", "whom", "why", "will", "with", "won", "wouldn", "y", "you",
+        "your", "yours", "yourself", "yourselves",
     }
 )
 
@@ -88,57 +110,128 @@ _NUMBER_RE = re.compile(r"\b\d+(?:[.,:/-]\d+)*[kKmM]?\b")
 _NON_ALPHA_RE = re.compile(r"[^a-z\s]")
 _WHITESPACE_RE = re.compile(r"\s+")
 
+_NLTK_READY = False
 
-def _get_writable_nltk_dir() -> str:
-    """Return a writable directory for downloading NLTK resources."""
+
+class _IdentityLemmatizer:
+    """Fallback lemmatizer returning the token unchanged if WordNet is unavailable."""
+
+    def lemmatize(self, word: str) -> str:
+        return word
+
+
+def _is_dir_writable(path: Path) -> bool:
+    """Verify that a directory exists (or can be created) and is writable."""
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / ".nltk_write_probe"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def _register_nltk_path(path: Path) -> None:
+    """Ensure a directory is on nltk.data.path."""
+    path_str = str(path)
+    if path_str not in nltk.data.path:
+        nltk.data.path.insert(0, path_str)
+
+
+def _get_writable_nltk_dir() -> Path:
+    """Return a writable directory for storing NLTK resources and register it."""
     candidates = [
         os.environ.get("NLTK_DATA"),
-        str(Path.home() / "nltk_data"),
         str(Path(tempfile.gettempdir()) / "nltk_data"),
+        str(Path.cwd() / "nltk_data"),
+        str(Path.home() / "nltk_data"),
     ]
     for candidate in candidates:
         if not candidate:
             continue
+        path = Path(candidate)
+        if _is_dir_writable(path):
+            _register_nltk_path(path)
+            return path
+
+    fallback = Path(tempfile.gettempdir()) / "nltk_data"
+    _register_nltk_path(fallback)
+    return fallback
+
+
+def _nltk_resource_exists(resource_path: str) -> bool:
+    """Return True if an NLTK resource is available in nltk.data.path."""
+    for candidate in (resource_path, f"{resource_path}.zip"):
         try:
-            path = Path(candidate)
-            path.mkdir(parents=True, exist_ok=True)
-            if str(path) not in nltk.data.path:
-                nltk.data.path.insert(0, str(path))
-            return str(path)
-        except OSError:
+            nltk.data.find(candidate)
+            return True
+        except LookupError:
             continue
-    return str(Path(tempfile.gettempdir()) / "nltk_data")
+    return False
 
 
-@lru_cache(maxsize=1)
 def ensure_nltk_resources() -> None:
-    """Download required NLTK corpora and tokenizers if not already present."""
-    download_dir: str | None = None
+    """Download required NLTK corpora and tokenizers into a writable directory."""
+    global _NLTK_READY
+    if _NLTK_READY:
+        return
+
+    download_dir = _get_writable_nltk_dir()
+    all_present = True
+
     for resource_path, package_name in _NLTK_RESOURCES:
-        found = False
-        for candidate in (resource_path, f"{resource_path}.zip"):
-            try:
-                nltk.data.find(candidate)
-                found = True
-                break
-            except LookupError:
-                continue
-        if not found:
-            if download_dir is None:
-                download_dir = _get_writable_nltk_dir()
-            nltk.download(package_name, download_dir=download_dir, quiet=True)
+        if _nltk_resource_exists(resource_path):
+            continue
+        try:
+            nltk.download(
+                package_name,
+                download_dir=str(download_dir),
+                quiet=True,
+                raise_on_error=False,
+            )
+        except Exception:
+            pass
+        if not _nltk_resource_exists(resource_path):
+            all_present = False
+
+    if all_present:
+        _NLTK_READY = True
+
+
+# Run once at module import so Streamlit Cloud / any entry point has NLTK ready early.
+ensure_nltk_resources()
 
 
 @lru_cache(maxsize=1)
 def _get_stop_words() -> frozenset[str]:
+    """Load English stopwords, falling back to a built-in list if unavailable."""
     ensure_nltk_resources()
-    return frozenset(stopwords.words("english")) - _PRESERVED_TOKENS
+    try:
+        return frozenset(stopwords.words("english")) - _PRESERVED_TOKENS
+    except (LookupError, OSError):
+        return _BUILTIN_STOPWORDS - _PRESERVED_TOKENS
 
 
 @lru_cache(maxsize=1)
-def _get_lemmatizer() -> WordNetLemmatizer:
+def _get_lemmatizer() -> WordNetLemmatizer | _IdentityLemmatizer:
+    """Load WordNetLemmatizer, falling back safely if WordNet corpus is unavailable."""
     ensure_nltk_resources()
-    return WordNetLemmatizer()
+    try:
+        lemmatizer = WordNetLemmatizer()
+        lemmatizer.lemmatize("testing")
+        return lemmatizer
+    except (LookupError, OSError):
+        return _IdentityLemmatizer()
+
+
+def _tokenize_words(text: str) -> list[str]:
+    """Tokenize normalized text using NLTK punkt, falling back to whitespace split."""
+    ensure_nltk_resources()
+    try:
+        return word_tokenize(text)
+    except (LookupError, OSError):
+        return text.split()
 
 
 def _safe_str(value: object) -> str:
@@ -200,7 +293,7 @@ def clean_text(text: object) -> str:
     stop_words = _get_stop_words()
     lemmatizer = _get_lemmatizer()
 
-    tokens = word_tokenize(normalized)
+    tokens = _tokenize_words(normalized)
     cleaned_tokens: list[str] = []
     for token in tokens:
         if token in _PRESERVED_TOKENS:

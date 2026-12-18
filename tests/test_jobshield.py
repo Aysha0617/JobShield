@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 from app import SAMPLE_GENUINE, SAMPLE_SUSPICIOUS
 from src.predict import (
@@ -13,7 +14,13 @@ from src.predict import (
     load_metrics,
     predict_offer,
 )
-from src.preprocess import clean_text, combine_job_fields
+from src.preprocess import (
+    _get_lemmatizer,
+    _get_stop_words,
+    _tokenize_words,
+    clean_text,
+    combine_job_fields,
+)
 
 
 class TestPreprocessing(unittest.TestCase):
@@ -43,6 +50,25 @@ class TestPreprocessing(unittest.TestCase):
             benefits="Mentorship",
         )
         self.assertEqual(combined, "Python Intern Mentorship")
+
+    def test_nltk_fallbacks_prevent_crash_when_corpora_missing(self) -> None:
+        _get_stop_words.cache_clear()
+        _get_lemmatizer.cache_clear()
+        try:
+            with (
+                patch("src.preprocess.ensure_nltk_resources"),
+                patch("src.preprocess.stopwords.words", side_effect=LookupError("missing")),
+                patch("src.preprocess.word_tokenize", side_effect=LookupError("missing")),
+                patch("src.preprocess.WordNetLemmatizer.lemmatize", side_effect=LookupError("missing")),
+            ):
+                cleaned = clean_text("This is a test job with Rs. 999 fee and Python")
+            self.assertIn("test", cleaned)
+            self.assertIn("fee", cleaned)
+            self.assertNotIn("this", cleaned)
+            self.assertEqual(_tokenize_words("hello world"), ["hello", "world"])
+        finally:
+            _get_stop_words.cache_clear()
+            _get_lemmatizer.cache_clear()
 
 
 class TestPredictionAndArtifacts(unittest.TestCase):
