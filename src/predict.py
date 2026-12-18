@@ -11,9 +11,15 @@ from typing import Any
 
 import joblib
 import numpy as np
+import pandas as pd
 from sklearn.pipeline import Pipeline
 
-from src.preprocess import clean_text, combine_job_fields
+from src.preprocess import (
+    MODEL_FEATURE_COLS,
+    build_feature_dataframe,
+    clean_text,
+    combine_job_fields,
+)
 
 RELATIVE_MODEL_DIR = Path("models")
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -106,6 +112,15 @@ def load_metrics(metrics_path: Path = METRICS_PATH) -> dict[str, Any] | None:
     return json.loads(metrics_path.read_text(encoding="utf-8"))
 
 
+def get_decision_threshold(pipeline_path: Path = PIPELINE_PATH) -> float:
+    """Return the CV-tuned decision threshold from metrics.json, or 0.5 as fallback."""
+    candidate_metrics = pipeline_path.parent / "metrics.json"
+    metrics = load_metrics(candidate_metrics) if candidate_metrics.exists() else load_metrics()
+    if metrics and "decision_threshold" in metrics:
+        return float(metrics["decision_threshold"])
+    return 0.5
+
+
 def detect_red_flags(
     raw_text: str,
     *,
@@ -135,8 +150,12 @@ def _extract_top_terms(
     cleaned_text: str,
     top_k: int = 6,
 ) -> tuple[list[tuple[str, float]], list[tuple[str, float]]]:
-    """Extract highest-contributing terms for linear models inside the pipeline."""
-    tfidf = pipeline.named_steps.get("tfidf")
+    """Extract highest-contributing word TF-IDF terms for linear models."""
+    features_step = pipeline.named_steps.get("features")
+    if features_step is not None and hasattr(features_step, "named_transformers_"):
+        tfidf = features_step.named_transformers_.get("word_tfidf")
+    else:
+        tfidf = pipeline.named_steps.get("tfidf")
     clf = pipeline.named_steps.get("clf")
     if tfidf is None or clf is None:
         return [], []
@@ -158,12 +177,13 @@ def _extract_top_terms(
 
     vec = tfidf.transform([cleaned_text])
     feature_names = tfidf.get_feature_names_out()
+    word_coef = coef[: len(feature_names)]
     nonzero_indices = vec.nonzero()[1]
     if len(nonzero_indices) == 0:
         return [], []
 
     contributions = [
-        (str(feature_names[idx]), float(vec[0, idx] * coef[idx]))
+        (str(feature_names[idx]), float(vec[0, idx] * word_coef[idx]))
         for idx in nonzero_indices
     ]
 
@@ -206,33 +226,44 @@ def predict_offer(
     function: str = "",
     has_company_logo: bool | None = None,
     has_questions: bool | None = None,
+    telecommuting: bool | None = None,
     pipeline_path: Path = PIPELINE_PATH,
 ) -> PredictionResult:
     """Classify a job or internship posting and return probabilities plus signals."""
-    combined_raw = combine_job_fields(
-        title=title,
-        location=location,
-        department=department,
-        salary_range=salary_range,
-        company_profile=company_profile,
-        description=description,
-        requirements=requirements,
-        benefits=benefits,
-        employment_type=employment_type,
-        required_experience=required_experience,
-        required_education=required_education,
-        industry=industry,
-        function=function,
-    )
-    cleaned = clean_text(combined_raw)
+    record = {
+        "title": title,
+        "location": location,
+        "department": department,
+        "salary_range": salary_range,
+        "company_profile": company_profile,
+        "description": description,
+        "requirements": requirements,
+        "benefits": benefits,
+        "employment_type": employment_type,
+        "required_experience": required_experience,
+        "required_education": required_education,
+        "industry": industry,
+        "function": function,
+        "has_company_logo": has_company_logo,
+        "has_questions": has_questions,
+        "telecommuting": telecommuting,
+    }
+    combined_raw = combine_job_fields(record)
+    feature_df = build_feature_dataframe(pd.DataFrame([record]))
+    cleaned = str(feature_df["cleaned_text"].iloc[0])
     if not cleaned:
         raise ValueError("Please enter enough descriptive text to analyze.")
 
     pipeline = load_pipeline(pipeline_path)
-    probs = pipeline.predict_proba([cleaned])[0]
+    if "features" in pipeline.named_steps:
+        probs = pipeline.predict_proba(feature_df[list(MODEL_FEATURE_COLS)])[0]
+    else:
+        probs = pipeline.predict_proba([cleaned])[0]
+
     real_prob = float(probs[0])
     fake_prob = float(probs[1])
-    is_fake = fake_prob >= 0.5
+    threshold = get_decision_threshold(pipeline_path)
+    is_fake = fake_prob >= threshold
 
     suspicious_terms, genuine_terms = _extract_top_terms(pipeline, cleaned)
     red_flags = detect_red_flags(

@@ -5,19 +5,23 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
+import pandas as pd
 from app import SAMPLE_GENUINE, SAMPLE_SUSPICIOUS
 from src.predict import (
     METRICS_PATH,
     PIPELINE_PATH,
     classify_risk_level,
     detect_red_flags,
+    get_decision_threshold,
     load_metrics,
     predict_offer,
 )
 from src.preprocess import (
+    NUMERIC_FEATURES,
     _get_lemmatizer,
     _get_stop_words,
     _tokenize_words,
+    build_feature_dataframe,
     clean_text,
     combine_job_fields,
 )
@@ -89,6 +93,30 @@ class TestPredictionAndArtifacts(unittest.TestCase):
         self.assertEqual(metrics.get("cv_folds"), 5)
         best_stats = metrics["models"][metrics["best_model"]]
         self.assertIn("cv_f1_fake_mean", best_stats)
+        self.assertIn("decision_threshold", metrics)
+        self.assertAlmostEqual(get_decision_threshold(), metrics["decision_threshold"])
+
+    def test_build_feature_dataframe_produces_structured_columns(self) -> None:
+        df = pd.DataFrame(
+            [
+                {
+                    "title": "Urgent Data Entry",
+                    "description": "Immediate joining! Pay Rs. 999 fee.",
+                    "company_profile": "",
+                    "salary_range": "",
+                    "has_company_logo": 0,
+                    "has_questions": 0,
+                    "telecommuting": 1,
+                }
+            ]
+        )
+        feat_df = build_feature_dataframe(df)
+        for col in NUMERIC_FEATURES:
+            self.assertIn(col, feat_df.columns)
+        self.assertEqual(feat_df["missing_company_profile"].iloc[0], 1.0)
+        self.assertEqual(feat_df["missing_salary"].iloc[0], 1.0)
+        self.assertEqual(feat_df["moneyamount_count"].iloc[0], 1.0)
+        self.assertGreaterEqual(feat_df["urgency_word_count"].iloc[0], 2.0)
 
     def test_predict_genuine_and_suspicious_samples(self) -> None:
         genuine = predict_offer(

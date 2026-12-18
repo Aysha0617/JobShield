@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Iterable, Mapping
 
 import nltk
+import numpy as np
 import pandas as pd
 from nltk.corpus import stopwords
 from nltk.stem import WordNetLemmatizer
@@ -31,6 +32,19 @@ TEXT_FIELDS: tuple[str, ...] = (
     "industry",
     "function",
 )
+
+NUMERIC_FEATURES: tuple[str, ...] = (
+    "has_company_logo",
+    "has_questions",
+    "telecommuting",
+    "missing_company_profile",
+    "missing_salary",
+    "text_length",
+    "moneyamount_count",
+    "urgency_word_count",
+)
+
+MODEL_FEATURE_COLS: tuple[str, ...] = ("cleaned_text",) + NUMERIC_FEATURES
 
 _NLTK_RESOURCES: tuple[tuple[str, str], ...] = (
     ("corpora/stopwords", "stopwords"),
@@ -109,6 +123,12 @@ _PHONE_RE = re.compile(
 _NUMBER_RE = re.compile(r"\b\d+(?:[.,:/-]\d+)*[kKmM]?\b")
 _NON_ALPHA_RE = re.compile(r"[^a-z\s]")
 _WHITESPACE_RE = re.compile(r"\s+")
+_URGENCY_RE = re.compile(
+    r"\b(urgent|urgently|immediate|immediately|asap|hurry|"
+    r"limited slots?|limited seats?|act now|apply now|no interview|"
+    r"direct selection|instant offer|today only|guaranteed job)\b",
+    re.IGNORECASE,
+)
 
 _NLTK_READY = False
 
@@ -322,3 +342,70 @@ def preprocess_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     )
     result["cleaned_text"] = result["combined_text"].map(clean_text)
     return result
+
+
+def _coerce_binary_column(series: pd.Series, default: float) -> pd.Series:
+    """Convert boolean/0-1 values to float, filling missing/unknown with `default`."""
+    mapped = series.map(
+        lambda v: (
+            1.0
+            if v is True or str(v).strip().lower() in {"1", "1.0", "true", "yes"}
+            else (
+                0.0
+                if v is False or str(v).strip().lower() in {"0", "0.0", "false", "no"}
+                else np.nan
+            )
+        )
+    )
+    return pd.to_numeric(mapped, errors="coerce").fillna(default).astype(float)
+
+
+def build_feature_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+    """Build text + engineered numeric features consumed by the ColumnTransformer."""
+    working = (
+        df.copy()
+        if {"combined_text", "cleaned_text"}.issubset(df.columns)
+        else preprocess_dataframe(df)
+    )
+
+    for col, default in (
+        ("has_company_logo", 0.5),
+        ("has_questions", 0.5),
+        ("telecommuting", 0.0),
+    ):
+        if col in working.columns:
+            working[col] = _coerce_binary_column(working[col], default=default)
+        else:
+            working[col] = float(default)
+
+    company_series = (
+        working["company_profile"].fillna("").astype(str).str.strip()
+        if "company_profile" in working.columns
+        else pd.Series("", index=working.index)
+    )
+    salary_series = (
+        working["salary_range"].fillna("").astype(str).str.strip()
+        if "salary_range" in working.columns
+        else pd.Series("", index=working.index)
+    )
+
+    working["missing_company_profile"] = (company_series == "").astype(float)
+    working["missing_salary"] = (salary_series == "").astype(float)
+    working["text_length"] = np.log1p(
+        working["combined_text"].fillna("").astype(str).str.len().astype(float)
+    )
+    working["moneyamount_count"] = (
+        working["cleaned_text"]
+        .fillna("")
+        .astype(str)
+        .str.count(r"\bmoneyamount\b")
+        .astype(float)
+    )
+    working["urgency_word_count"] = (
+        working["combined_text"]
+        .fillna("")
+        .astype(str)
+        .str.count(_URGENCY_RE)
+        .astype(float)
+    )
+    return working
