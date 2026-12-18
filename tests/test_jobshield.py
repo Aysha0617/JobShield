@@ -6,7 +6,13 @@ import unittest
 from unittest.mock import patch
 
 import pandas as pd
-from app import SAMPLE_GENUINE, SAMPLE_SUSPICIOUS
+from app import (
+    SAMPLE_GENUINE,
+    SAMPLE_SUSPICIOUS,
+    SAMPLE_TANGLISH,
+    extract_text_from_upload,
+    highlight_suspicious_text,
+)
 from src.predict import (
     METRICS_PATH,
     PIPELINE_PATH,
@@ -170,6 +176,39 @@ class TestPredictionAndArtifacts(unittest.TestCase):
             has_questions=False,
         )
         self.assertTrue(indian_scam.is_fake)
+
+        tanglish_sample = predict_offer(
+            title=SAMPLE_TANGLISH["title"],
+            description=SAMPLE_TANGLISH["description"],
+            company_profile=SAMPLE_TANGLISH["company_profile"],
+            requirements=SAMPLE_TANGLISH["requirements"],
+            benefits=SAMPLE_TANGLISH["benefits"],
+            has_company_logo=False,
+            has_questions=False,
+        )
+        self.assertTrue(tanglish_sample.is_fake)
+        self.assertEqual(tanglish_sample.risk_level, "High Risk")
+
+    def test_upload_extraction_and_highlighting(self) -> None:
+        txt = extract_text_from_upload("offer.txt", b"Software Intern at Acme Labs")
+        self.assertEqual(txt, "Software Intern at Acme Labs")
+
+        with self.assertRaises(ValueError):
+            extract_text_from_upload("empty.txt", b"")
+
+        with self.assertRaises(ValueError):
+            extract_text_from_upload("bad.pdf", b"%PDF-1.4 corrupted bytes")
+
+        with self.assertRaises(ValueError):
+            extract_text_from_upload("image.png", b"pngbytes")
+
+        highlighted = highlight_suspicious_text(
+            "Pay <script> registration fee via WhatsApp",
+            [("registration", 1.2)],
+        )
+        self.assertIn("&lt;script&gt;", highlighted)
+        self.assertNotIn("<script>", highlighted)
+        self.assertIn('<mark class="js-mark">', highlighted)
 
     def test_predict_offer_rejects_empty_text(self) -> None:
         with self.assertRaises(ValueError):

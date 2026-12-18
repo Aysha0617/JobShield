@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import html
+import io
+import re
+from pathlib import Path
+from typing import Any
+
 import pandas as pd
 import streamlit as st
+from pypdf import PdfReader
+from pypdf.errors import PdfReadError
 
-from src.predict import load_metrics, predict_offer
+from src.predict import METRICS_PATH, PredictionResult, load_metrics, predict_offer
 from src.preprocess import ensure_nltk_resources
 
 st.set_page_config(
@@ -13,6 +21,8 @@ st.set_page_config(
     page_icon="🛡️",
     layout="wide",
 )
+
+BASELINE_METRICS_PATH = METRICS_PATH.parent / "metrics_baseline.json"
 
 SAMPLE_GENUINE = {
     "title": "Software Engineering Intern (Python & Web)",
@@ -60,30 +70,249 @@ SAMPLE_SUSPICIOUS = {
     "has_questions": "No",
 }
 
+SAMPLE_TANGLISH = {
+    "title": "Veetla Irundhu Part Time Job - Daily Earn Rs 2500",
+    "location": "IN, TN, Chennai",
+    "salary_range": "25000-50000",
+    "employment_type": "Part-time",
+    "industry": "Consumer Services",
+    "company_profile": "",
+    "description": (
+        "Urgent velaivaippu! Veetla irundhu mobile phone use panni daily Rs. 2500 earn pannalam. "
+        "No interview, direct joining! Registration fee Rs. 599 UPI (hrpay@okaxis) la pay pannittu "
+        "screenshot WhatsApp +91 9876543210 ku anupunga. Limited slots only, offer letter today via bit.ly/joboffer99."
+    ),
+    "requirements": "Tamil & basic English therinja podhum. Smartphone and active UPI ID mandatory.",
+    "benefits": "Daily cash payout, veetla irundhe work, guaranteed job.",
+    "has_company_logo": "No",
+    "has_questions": "No",
+}
+
+_EMPTY_FORM = {
+    "title": "",
+    "location": "",
+    "salary_range": "",
+    "employment_type": "",
+    "industry": "",
+    "company_profile": "",
+    "description": "",
+    "requirements": "",
+    "benefits": "",
+    "has_company_logo": "Not specified",
+    "has_questions": "Not specified",
+}
+
 _TRI_STATE_MAP: dict[str, bool | None] = {
     "Not specified": None,
     "Yes": True,
     "No": False,
 }
 
+_HIGHLIGHT_PHRASES: tuple[str, ...] = (
+    "registration fee",
+    "registration charge",
+    "training fee",
+    "kit fee",
+    "security deposit",
+    "processing fee",
+    "refundable deposit",
+    "no interview",
+    "direct selection",
+    "direct joining",
+    "immediate joining",
+    "instant offer",
+    "offer letter today",
+    "guaranteed job",
+    "daily payout",
+    "earn daily",
+    "whatsapp",
+    "telegram",
+    "aadhaar",
+    "pan card",
+    "bank account",
+    "otp",
+    "upi",
+    "gpay",
+    "phonepe",
+    "paytm",
+)
+
+_CUSTOM_CSS = """
+<style>
+    .block-container {
+        padding-top: 1.5rem;
+        padding-bottom: 2rem;
+    }
+    .js-hero {
+        background: linear-gradient(135deg, #0F1C3F 0%, #132A4A 60%, #0D3B46 100%);
+        border: 1px solid rgba(20, 184, 166, 0.35);
+        border-radius: 16px;
+        padding: 1.6rem 2rem;
+        margin-bottom: 1.4rem;
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+    }
+    .js-hero-badge {
+        display: inline-block;
+        background: rgba(20, 184, 166, 0.16);
+        color: #5EEAD4;
+        border: 1px solid rgba(20, 184, 166, 0.4);
+        border-radius: 999px;
+        padding: 0.2rem 0.75rem;
+        font-size: 0.78rem;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        margin-bottom: 0.65rem;
+    }
+    .js-hero-title {
+        font-size: 2.1rem;
+        font-weight: 800;
+        color: #F8FAFC;
+        margin: 0 0 0.35rem 0;
+        line-height: 1.2;
+    }
+    .js-hero-sub {
+        font-size: 1.05rem;
+        color: #CBD5E1;
+        margin: 0;
+    }
+    .js-risk-card {
+        background: #13203B;
+        border-radius: 14px;
+        padding: 1.2rem 1.4rem;
+        border: 1px solid rgba(148, 163, 184, 0.2);
+        margin: 0.75rem 0 1rem 0;
+    }
+    .js-meter-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        margin-bottom: 0.55rem;
+    }
+    .js-meter-score {
+        font-size: 1.65rem;
+        font-weight: 800;
+    }
+    .js-meter-track {
+        width: 100%;
+        height: 14px;
+        background: #0B132B;
+        border-radius: 999px;
+        overflow: hidden;
+        border: 1px solid rgba(148, 163, 184, 0.25);
+    }
+    .js-meter-fill {
+        height: 100%;
+        border-radius: 999px;
+        transition: width 0.3s ease;
+    }
+    .js-chip-wrap {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        margin: 0.5rem 0 0.9rem 0;
+    }
+    .js-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.45rem;
+        padding: 0.38rem 0.75rem;
+        border-radius: 999px;
+        font-size: 0.86rem;
+        font-weight: 500;
+        line-height: 1.25;
+    }
+    .js-chip-high {
+        background: rgba(239, 68, 68, 0.16);
+        color: #FCA5A5;
+        border: 1px solid rgba(239, 68, 68, 0.45);
+    }
+    .js-chip-med {
+        background: rgba(245, 158, 11, 0.16);
+        color: #FCD34D;
+        border: 1px solid rgba(245, 158, 11, 0.45);
+    }
+    .js-chip-low {
+        background: rgba(20, 184, 166, 0.16);
+        color: #99F6E4;
+        border: 1px solid rgba(20, 184, 166, 0.4);
+    }
+    .js-chip-weight {
+        background: rgba(15, 23, 42, 0.65);
+        padding: 0.12rem 0.45rem;
+        border-radius: 999px;
+        font-size: 0.75rem;
+        font-weight: 700;
+    }
+    .js-highlight-box {
+        background: #0F172A;
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        border-radius: 12px;
+        padding: 1rem 1.15rem;
+        color: #E2E8F0;
+        line-height: 1.65;
+        font-size: 0.94rem;
+        white-space: pre-wrap;
+    }
+    mark.js-mark {
+        background: rgba(239, 68, 68, 0.28);
+        color: #FECACA;
+        border-bottom: 2px solid #EF4444;
+        padding: 0.05rem 0.28rem;
+        border-radius: 4px;
+        font-weight: 600;
+    }
+    .js-action-box {
+        border-radius: 12px;
+        padding: 1rem 1.25rem;
+        margin: 0.75rem 0 1rem 0;
+        line-height: 1.6;
+    }
+    .js-action-high {
+        background: rgba(239, 68, 68, 0.12);
+        border: 1px solid rgba(239, 68, 68, 0.45);
+    }
+    .js-action-med {
+        background: rgba(245, 158, 11, 0.12);
+        border: 1px solid rgba(245, 158, 11, 0.45);
+    }
+    .js-action-low {
+        background: rgba(16, 185, 129, 0.12);
+        border: 1px solid rgba(16, 185, 129, 0.45);
+    }
+    .js-guide-card {
+        background: #13203B;
+        border: 1px solid rgba(20, 184, 166, 0.25);
+        border-radius: 12px;
+        padding: 1rem 1.2rem;
+        margin-bottom: 0.85rem;
+        height: 100%;
+    }
+    .js-report-box {
+        background: linear-gradient(135deg, rgba(20, 184, 166, 0.14), rgba(15, 28, 63, 0.9));
+        border: 1px solid rgba(20, 184, 166, 0.5);
+        border-radius: 14px;
+        padding: 1.2rem 1.4rem;
+        margin-top: 0.75rem;
+    }
+    .js-footer {
+        margin-top: 2.5rem;
+        padding-top: 1rem;
+        border-top: 1px solid rgba(148, 163, 184, 0.2);
+        text-align: center;
+        color: #94A3B8;
+        font-size: 0.88rem;
+    }
+</style>
+"""
+
 
 def _init_form_state() -> None:
-    defaults = {
-        "title": "",
-        "location": "",
-        "salary_range": "",
-        "employment_type": "",
-        "industry": "",
-        "company_profile": "",
-        "description": "",
-        "requirements": "",
-        "benefits": "",
-        "has_company_logo": "Not specified",
-        "has_questions": "Not specified",
-    }
-    for key, value in defaults.items():
+    for key, value in _EMPTY_FORM.items():
         if key not in st.session_state:
             st.session_state[key] = value
+    if "last_uploaded_key" not in st.session_state:
+        st.session_state["last_uploaded_key"] = None
 
 
 def _apply_sample(sample: dict[str, str]) -> None:
@@ -91,68 +320,268 @@ def _apply_sample(sample: dict[str, str]) -> None:
         st.session_state[key] = value
 
 
-def _render_sidebar(metrics: dict | None) -> None:
+def extract_text_from_upload(filename: str, raw_bytes: bytes) -> str:
+    """Extract plain text from an uploaded PDF or TXT file safely."""
+    if not raw_bytes:
+        raise ValueError("The uploaded file is empty. Please upload a non-empty PDF or TXT file.")
+
+    suffix = Path(filename).suffix.lower()
+    if suffix == ".pdf":
+        try:
+            reader = PdfReader(io.BytesIO(raw_bytes))
+            if getattr(reader, "is_encrypted", False):
+                raise ValueError(
+                    "This PDF is password-protected. Please unlock it or paste the text directly."
+                )
+            pages = [(page.extract_text() or "").strip() for page in reader.pages]
+            text = "\n\n".join(part for part in pages if part).strip()
+        except ValueError:
+            raise
+        except (PdfReadError, Exception) as exc:
+            raise ValueError(
+                f"Could not read '{filename}'. It may be corrupted or not a valid PDF."
+            ) from exc
+
+        if not text:
+            raise ValueError(
+                f"No selectable text was found in '{filename}' (it may be a scanned image PDF). Please paste the text manually."
+            )
+        return text
+
+    if suffix == ".txt":
+        for encoding in ("utf-8", "utf-16", "latin-1"):
+            try:
+                text = raw_bytes.decode(encoding).strip()
+                if text:
+                    return text
+                raise ValueError("The uploaded TXT file contains no readable text.")
+            except UnicodeDecodeError:
+                continue
+        raise ValueError(f"Could not decode '{filename}' as readable plain text.")
+
+    raise ValueError("Unsupported file type. Please upload a .pdf or .txt file.")
+
+
+def highlight_suspicious_text(
+    raw_text: str,
+    suspicious_terms: list[tuple[str, float]],
+) -> str:
+    """Return HTML-escaped text with suspicious words and scam phrases highlighted."""
+    if not raw_text.strip():
+        return ""
+
+    candidates: set[str] = set(_HIGHLIGHT_PHRASES)
+    for term, _ in suspicious_terms:
+        cleaned = term.strip()
+        if len(cleaned) >= 3:
+            candidates.add(cleaned)
+
+    ordered = sorted(candidates, key=len, reverse=True)
+    pattern = re.compile(
+        r"\b(?:" + "|".join(re.escape(item) for item in ordered) + r")\b",
+        re.IGNORECASE,
+    )
+
+    chunks: list[str] = []
+    last_end = 0
+    for match in pattern.finditer(raw_text):
+        chunks.append(html.escape(raw_text[last_end : match.start()]))
+        chunks.append(f'<mark class="js-mark">{html.escape(match.group(0))}</mark>')
+        last_end = match.end()
+    chunks.append(html.escape(raw_text[last_end:]))
+    return "".join(chunks)
+
+
+def _load_baseline_metrics(path: Path = BASELINE_METRICS_PATH) -> dict[str, Any] | None:
+    if not path.exists():
+        return None
+    return load_metrics(path)
+
+
+def _render_hero_header() -> None:
+    st.markdown(
+        """
+        <div class="js-hero">
+            <div class="js-hero-badge">AI Offer Verification • NLP + Risk Engine</div>
+            <h1 class="js-hero-title">🛡️ JobShield — Fake Job &amp; Internship Offer Detector</h1>
+            <p class="js-hero-sub">Check any job or internship offer before you trust it</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_risk_meter(result: PredictionResult) -> None:
+    if result.risk_level == "High Risk":
+        color = "#EF4444"
+        accent = "#FCA5A5"
+        badge = "🚨 High Risk"
+    elif result.risk_level == "Medium Risk":
+        color = "#F59E0B"
+        accent = "#FCD34D"
+        badge = "⚠️ Medium Risk"
+    else:
+        color = "#10B981"
+        accent = "#6EE7B7"
+        badge = "✅ Low Risk"
+
+    score = min(max(int(result.risk_score), 0), 100)
+    st.markdown(
+        f"""
+        <div class="js-risk-card" style="border-left: 5px solid {color};">
+            <div class="js-meter-header">
+                <div>
+                    <span style="color: {accent}; font-weight: 700; font-size: 1.05rem;">{badge}</span>
+                    <span style="color: #CBD5E1; margin-left: 0.6rem;">— {html.escape(result.label)}</span>
+                </div>
+                <div class="js-meter-score" style="color: {color};">{score} / 100</div>
+            </div>
+            <div class="js-meter-track">
+                <div class="js-meter-fill" style="width: {score}%; background: linear-gradient(90deg, #14B8A6 0%, {color} 100%);"></div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_red_flag_chips(result: PredictionResult) -> None:
+    st.markdown("#### Detected Red Flags")
+    if not result.red_flag_details:
+        st.info("No common scam red-flag phrases or metadata warnings were triggered.")
+        return
+
+    chips: list[str] = []
+    for flag, weight in result.red_flag_details:
+        if weight >= 25:
+            css_class = "js-chip-high"
+        elif weight >= 15:
+            css_class = "js-chip-med"
+        else:
+            css_class = "js-chip-low"
+        chips.append(
+            f'<span class="js-chip {css_class}">'
+            f'{html.escape(flag)}'
+            f'<span class="js-chip-weight">+{weight}</span>'
+            f"</span>"
+        )
+    st.markdown(f'<div class="js-chip-wrap">{"".join(chips)}</div>', unsafe_allow_html=True)
+
+
+def _render_action_box(result: PredictionResult) -> None:
+    st.markdown("#### What should I do?")
+    if result.risk_level == "High Risk" or result.is_fake:
+        st.markdown(
+            """
+            <div class="js-action-box js-action-high">
+                <strong>Do NOT pay any money or share personal documents.</strong>
+                <ul style="margin: 0.45rem 0 0 1.2rem;">
+                    <li>Never pay registration fees, training kit charges, or "refundable" security deposits via UPI/GPay/PhonePe.</li>
+                    <li>Do not send Aadhaar, PAN, bank account numbers, passbook photos, or OTPs.</li>
+                    <li>Stop replying on WhatsApp/Telegram and verify the role directly on the company's official careers page.</li>
+                    <li>If you already shared money or bank details, report immediately at <strong>cybercrime.gov.in</strong> or call <strong>1930</strong>.</li>
+                </ul>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    elif result.risk_level == "Medium Risk":
+        st.markdown(
+            """
+            <div class="js-action-box js-action-med">
+                <strong>Proceed with caution and verify before applying.</strong>
+                <ul style="margin: 0.45rem 0 0 1.2rem;">
+                    <li>Check whether the recruiter uses an official company domain email instead of Gmail/Yahoo/Outlook.</li>
+                    <li>Verify the company website, LinkedIn profile, and physical address independently.</li>
+                    <li>Legitimate employers conduct real interviews and never ask for fees to issue an offer letter.</li>
+                </ul>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    else:
+        st.markdown(
+            """
+            <div class="js-action-box js-action-low">
+                <strong>This offer looks consistent with genuine postings.</strong>
+                <ul style="margin: 0.45rem 0 0 1.2rem;">
+                    <li>Still confirm the sender's official company domain email and interview schedule.</li>
+                    <li>Remember: even if an offer looks genuine, never pay an upfront deposit or share OTPs.</li>
+                </ul>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+
+def _render_sidebar(metrics: dict[str, Any] | None) -> None:
     with st.sidebar:
         st.header("🛡️ JobShield")
-        st.caption("Fake Job & Internship Offer Detector")
+        st.caption("ML + Weighted Risk Engine")
 
-        st.subheader("Quick Demo Samples")
-        col1, col2 = st.columns(2)
-        with col1:
-            if st.button("Genuine Sample", use_container_width=True):
-                _apply_sample(SAMPLE_GENUINE)
-                st.rerun()
-        with col2:
-            if st.button("Scam Sample", use_container_width=True):
-                _apply_sample(SAMPLE_SUSPICIOUS)
-                st.rerun()
-
-        if st.button("Clear Form", use_container_width=True):
-            _apply_sample(
-                {
-                    "title": "",
-                    "location": "",
-                    "salary_range": "",
-                    "employment_type": "",
-                    "industry": "",
-                    "company_profile": "",
-                    "description": "",
-                    "requirements": "",
-                    "benefits": "",
-                    "has_company_logo": "Not specified",
-                    "has_questions": "Not specified",
-                }
-            )
-            st.rerun()
-
-        st.divider()
         st.subheader("Model Status")
         if metrics:
             best_name = metrics.get("best_model", "Trained Model")
             best_stats = metrics.get("models", {}).get(best_name, {})
-            st.success(f"Loaded: {best_name}")
+            st.success(f"Active: {best_name}")
             m1, m2 = st.columns(2)
-            m1.metric("Fake F1-Score", f"{best_stats.get('f1_fake', 0):.2%}")
+            m1.metric("Fake F1", f"{best_stats.get('f1_fake', 0):.2%}")
             m2.metric("ROC-AUC", f"{best_stats.get('roc_auc', 0):.3f}")
             m3, m4 = st.columns(2)
-            m3.metric("Precision (Fake)", f"{best_stats.get('precision_fake', 0):.2%}")
-            m4.metric("Recall (Fake)", f"{best_stats.get('recall_fake', 0):.2%}")
+            m3.metric("Precision", f"{best_stats.get('precision_fake', 0):.2%}")
+            m4.metric("Recall", f"{best_stats.get('recall_fake', 0):.2%}")
+            if "decision_threshold" in metrics:
+                st.caption(f"CV-tuned threshold: `{metrics['decision_threshold']:.2f}`")
         else:
             st.warning("Model not trained yet. Run `python -m src.train`.")
 
         st.divider()
         st.info(
-            "Safety tip: Legitimate employers never ask for registration fees, "
-            "training deposits, OTPs, or banking credentials to apply."
+            "Safety reminder: Legitimate companies never charge UPI registration fees, "
+            "training kit deposits, or request OTPs to hire."
         )
 
 
 def _render_analyzer_tab() -> None:
     st.subheader("Check a Job or Internship Offer")
     st.write(
-        "Paste the job or internship details below. JobShield cleans the text with NLTK, "
-        "scores it with the trained TF-IDF machine learning model, and highlights common scam signals."
+        "Load a sample, upload an offer letter (`.pdf` or `.txt`), or paste the job description below."
     )
+
+    b1, b2, b3, b4 = st.columns(4)
+    with b1:
+        if st.button("Genuine", width="stretch"):
+            _apply_sample(SAMPLE_GENUINE)
+            st.rerun()
+    with b2:
+        if st.button("Scam", width="stretch"):
+            _apply_sample(SAMPLE_SUSPICIOUS)
+            st.rerun()
+    with b3:
+        if st.button("Tanglish Scam", width="stretch"):
+            _apply_sample(SAMPLE_TANGLISH)
+            st.rerun()
+    with b4:
+        if st.button("Clear", width="stretch"):
+            _apply_sample(_EMPTY_FORM)
+            st.session_state["last_uploaded_key"] = None
+            st.rerun()
+
+    uploaded_file = st.file_uploader(
+        "Upload Offer Letter or Posting (PDF / TXT)",
+        type=["pdf", "txt"],
+        help="Text extracted from your PDF or TXT file is placed into the description box below.",
+    )
+    if uploaded_file is not None:
+        upload_key = f"{uploaded_file.name}:{uploaded_file.size}"
+        if st.session_state.get("last_uploaded_key") != upload_key:
+            try:
+                extracted = extract_text_from_upload(uploaded_file.name, uploaded_file.getvalue())
+                st.session_state["description"] = extracted
+                st.session_state["last_uploaded_key"] = upload_key
+                st.success(f"Loaded text from `{uploaded_file.name}` into the description box.")
+            except ValueError as exc:
+                st.error(str(exc))
 
     with st.form("offer_analysis_form"):
         title = st.text_input(
@@ -163,11 +592,11 @@ def _render_analyzer_tab() -> None:
         description = st.text_area(
             "Job / Internship Description *",
             key="description",
-            height=180,
-            placeholder="Paste the full job or internship offer message here...",
+            height=190,
+            placeholder="Paste the job/internship offer message, WhatsApp text, or email here...",
         )
 
-        with st.expander("Optional Details (Company, Requirements, Benefits, Metadata)"):
+        with st.expander("Optional Details (Company Profile, Requirements, Benefits, Metadata)"):
             c1, c2 = st.columns(2)
             with c1:
                 location = st.text_input("Location", key="location")
@@ -198,13 +627,13 @@ def _render_analyzer_tab() -> None:
             )
             benefits = st.text_area("Benefits / Perks", key="benefits", height=75)
 
-        submitted = st.form_submit_button("Analyze Offer", type="primary", use_container_width=True)
+        submitted = st.form_submit_button("Analyze Offer", type="primary", width="stretch")
 
     if not submitted:
         return
 
     if not description.strip() and not title.strip():
-        st.warning("Please enter at least a job title or description to analyze.")
+        st.warning("Please enter a job title, paste an offer description, or upload a valid PDF/TXT file.")
         return
 
     try:
@@ -230,31 +659,22 @@ def _render_analyzer_tab() -> None:
 
     st.divider()
     st.subheader("Analysis Result")
-
-    if result.is_fake or result.risk_level == "High Risk":
-        st.error(f"**{result.label}** — **{result.risk_level}** (Risk Score: {result.risk_score}/100)")
-    elif result.risk_level == "Medium Risk":
-        st.warning(f"**{result.label}** — **{result.risk_level}** (Risk Score: {result.risk_score}/100 — Review carefully)")
-    else:
-        st.success(f"**{result.label}** — **{result.risk_level}** (Risk Score: {result.risk_score}/100)")
+    _render_risk_meter(result)
 
     col_a, col_b, col_c, col_d = st.columns(4)
     col_a.metric("Risk Score", f"{result.risk_score} / 100")
     col_b.metric("Fake / Scam Probability", f"{result.fake_probability:.1%}")
     col_c.metric("Genuine Probability", f"{result.real_probability:.1%}")
-    col_d.metric("Risk Tier", result.risk_level)
+    col_d.metric("Risk Level", result.risk_level)
 
-    st.progress(min(max(result.risk_score / 100.0, 0.0), 1.0))
+    _render_red_flag_chips(result)
+    _render_action_box(result)
 
-    st.markdown("#### Rule-Based Warning Signals")
-    if result.red_flag_details:
-        for flag, weight in result.red_flag_details:
-            st.warning(f"• {flag} *(+{weight} risk weight)*")
-    elif result.red_flags:
-        for flag in result.red_flags:
-            st.warning(f"• {flag}")
-    else:
-        st.info("No common scam red-flag phrases were matched.")
+    text_for_highlight = "\n".join(part for part in (title.strip(), description.strip()) if part)
+    if text_for_highlight:
+        st.markdown("#### Highlighted Suspicious Words in Offer Text")
+        highlighted_html = highlight_suspicious_text(text_for_highlight, result.top_suspicious_terms)
+        st.markdown(f'<div class="js-highlight-box">{highlighted_html}</div>', unsafe_allow_html=True)
 
     if result.top_suspicious_terms or result.top_genuine_terms:
         st.markdown("#### Top ML Influencing Terms")
@@ -278,44 +698,174 @@ def _render_analyzer_tab() -> None:
         st.code(result.cleaned_preview or "(empty)", language="text")
 
 
-def _render_overview_tab(metrics: dict | None) -> None:
-    st.subheader("Dataset & Model Evaluation Overview")
+def _render_model_insights_tab(metrics: dict[str, Any] | None) -> None:
+    st.subheader("Model Insights & Evaluation")
     if not metrics:
         st.info("Run `python -m src.train` to generate dataset and model metrics.")
         return
 
+    baseline = _load_baseline_metrics()
+
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Total Postings", f"{metrics.get('dataset_rows', 0):,}")
+    c1.metric("Total Unique Postings", f"{metrics.get('dataset_rows', 0):,}")
     c2.metric("Real Postings (0)", f"{metrics.get('real_count', 0):,}")
     c3.metric("Fake Postings (1)", f"{metrics.get('fake_count', 0):,}")
     c4.metric("Best Model", metrics.get("best_model", "N/A"))
 
+    st.markdown("#### Before vs. After Metrics Comparison")
+    comparison_rows: list[dict[str, Any]] = []
+    if baseline:
+        b_name = baseline.get("best_model", "Baseline")
+        b_stats = baseline.get("models", {}).get(b_name, {})
+        comparison_rows.append(
+            {
+                "Stage": f"Before (With {baseline.get('dataset_rows', 17880):,} rows incl. duplicates)",
+                "Model": b_name,
+                "Threshold": 0.50,
+                "Accuracy": b_stats.get("accuracy", 0.0),
+                "Fake Precision": b_stats.get("precision_fake", 0.0),
+                "Fake Recall": b_stats.get("recall_fake", 0.0),
+                "Fake F1": b_stats.get("f1_fake", 0.0),
+                "ROC-AUC": b_stats.get("roc_auc", 0.0),
+            }
+        )
+
+    best_name = metrics.get("best_model", "")
     models = metrics.get("models", {})
-    if models:
-        rows = []
-        for name, stats in models.items():
-            rows.append(
+    for name, stats in models.items():
+        comparison_rows.append(
+            {
+                "Stage": "After (5-Fold CV Mean)" if name == best_name else "After Candidate (5-Fold CV Mean)",
+                "Model": name,
+                "Threshold": stats.get("decision_threshold", metrics.get("decision_threshold", 0.5)),
+                "Accuracy": stats.get("cv_accuracy_mean", stats.get("accuracy", 0.0)),
+                "Fake Precision": stats.get("cv_precision_fake_mean", stats.get("precision_fake", 0.0)),
+                "Fake Recall": stats.get("cv_recall_fake_mean", stats.get("recall_fake", 0.0)),
+                "Fake F1": stats.get("cv_f1_fake_mean", stats.get("f1_fake", 0.0)),
+                "ROC-AUC": stats.get("cv_roc_auc_mean", stats.get("roc_auc", 0.0)),
+            }
+        )
+        comparison_rows.append(
+            {
+                "Stage": "After (Combined Test Set)" if name == best_name else "After Candidate (Combined Test)",
+                "Model": name,
+                "Threshold": stats.get("decision_threshold", metrics.get("decision_threshold", 0.5)),
+                "Accuracy": stats.get("accuracy", 0.0),
+                "Fake Precision": stats.get("precision_fake", 0.0),
+                "Fake Recall": stats.get("recall_fake", 0.0),
+                "Fake F1": stats.get("f1_fake", 0.0),
+                "ROC-AUC": stats.get("roc_auc", 0.0),
+            }
+        )
+
+    if comparison_rows:
+        st.dataframe(pd.DataFrame(comparison_rows), width="stretch", hide_index=True)
+
+    orig_metrics = metrics.get("original_test_metrics")
+    indian_metrics = metrics.get("indian_test_metrics")
+    if orig_metrics or indian_metrics:
+        st.markdown("#### Separate Subset Evaluation (Winning Model)")
+        sub_rows = []
+        if orig_metrics:
+            sub_rows.append(
                 {
-                    "Model": name,
-                    "Accuracy": stats.get("accuracy", 0.0),
-                    "Precision (Fake)": stats.get("precision_fake", 0.0),
-                    "Recall (Fake)": stats.get("recall_fake", 0.0),
-                    "F1-Score (Fake)": stats.get("f1_fake", 0.0),
-                    "ROC-AUC": stats.get("roc_auc", 0.0),
+                    "Dataset Subset": "Original Held-Out Test (3,089 rows)",
+                    "Accuracy": orig_metrics.get("accuracy", 0.0),
+                    "Fake Precision": orig_metrics.get("precision_fake", 0.0),
+                    "Fake Recall": orig_metrics.get("recall_fake", 0.0),
+                    "Fake F1": orig_metrics.get("f1_fake", 0.0),
+                    "ROC-AUC": orig_metrics.get("roc_auc", 0.0),
                 }
             )
-        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
-
-        best_name = metrics.get("best_model", "")
-        cm = models.get(best_name, {}).get("confusion_matrix")
-        if cm:
-            st.markdown(f"**Confusion Matrix — {best_name}**")
-            cm_df = pd.DataFrame(
-                cm,
-                index=["Actual Real (0)", "Actual Fake (1)"],
-                columns=["Predicted Real (0)", "Predicted Fake (1)"],
+        if indian_metrics:
+            sub_rows.append(
+                {
+                    "Dataset Subset": "Indian Self-Created Samples Test (60 rows)",
+                    "Accuracy": indian_metrics.get("accuracy", 0.0),
+                    "Fake Precision": indian_metrics.get("precision_fake", 0.0),
+                    "Fake Recall": indian_metrics.get("recall_fake", 0.0),
+                    "Fake F1": indian_metrics.get("f1_fake", 0.0),
+                    "ROC-AUC": indian_metrics.get("roc_auc", 0.0),
+                }
             )
-            st.dataframe(cm_df, use_container_width=True)
+        st.dataframe(pd.DataFrame(sub_rows), width="stretch", hide_index=True)
+
+    cm = models.get(best_name, {}).get("confusion_matrix")
+    if cm:
+        st.markdown(f"#### Confusion Matrix — {best_name} (Combined Test Set)")
+        cm_df = pd.DataFrame(
+            cm,
+            index=["Actual Real (0)", "Actual Fake (1)"],
+            columns=["Predicted Real (0)", "Predicted Fake (1)"],
+        )
+        st.dataframe(cm_df, width="stretch")
+
+
+def _render_safety_guide_tab() -> None:
+    st.subheader("Student & Job-Seeker Safety Guide")
+    st.write("Learn the most common job and internship scam tactics and how to report fraud immediately.")
+
+    scam_cards = [
+        (
+            "1. UPI Registration & Training Kit Fees",
+            "Scammers ask for a 'refundable' Rs. 299–Rs. 2,500 fee via GPay, PhonePe, or Paytm for ID cards, offer letters, or laptop dispatch.",
+        ),
+        (
+            "2. WhatsApp / Telegram Task Scams",
+            "Offers promising Rs. 1,500–Rs. 5,000 daily for liking posts, rating products, or completing Telegram tasks—then trapping victims in prepaid deposits.",
+        ),
+        (
+            "3. Work-From-Home Typing & Captcha Jobs",
+            "Promises easy monthly payouts for PDF-to-Word typing or form filling, followed by software login charges or fake legal threats for 'missed targets'.",
+        ),
+        (
+            "4. Fake MNC Offer Letters & OTP Theft",
+            "Sends look-alike appointment letters without real interviews and demands Aadhaar, PAN, bank passbook scans, or OTPs.",
+        ),
+    ]
+
+    col1, col2 = st.columns(2)
+    for idx, (heading, body) in enumerate(scam_cards):
+        target = col1 if idx % 2 == 0 else col2
+        with target:
+            st.markdown(
+                f"""
+                <div class="js-guide-card">
+                    <h4 style="color: #5EEAD4; margin-top: 0;">{html.escape(heading)}</h4>
+                    <p style="color: #CBD5E1; margin-bottom: 0;">{html.escape(body)}</p>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+    st.markdown(
+        """
+        <div class="js-report-box">
+            <h3 style="color: #5EEAD4; margin-top: 0;">📢 Report a Scam Immediately</h3>
+            <p style="color: #E2E8F0; margin-bottom: 0.5rem;">
+                If you encountered a fake job/internship scam or lost money via UPI/bank transfer:
+            </p>
+            <ul style="color: #E2E8F0; margin: 0 0 0.5rem 1.2rem; line-height: 1.7;">
+                <li><strong>National Cyber Crime Reporting Portal:</strong> <a href="https://cybercrime.gov.in" target="_blank" style="color: #5EEAD4;">https://cybercrime.gov.in</a></li>
+                <li><strong>National Cyber Crime Helpline (India):</strong> Call <strong>1930</strong> immediately (especially within the first hour for UPI/bank fraud).</li>
+                <li><strong>Evidence to save:</strong> Screenshots of WhatsApp/Telegram chats, fake offer letter PDF, UPI transaction ID, phone numbers, and email headers.</li>
+            </ul>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_footer() -> None:
+    st.markdown(
+        """
+        <div class="js-footer">
+            🛡️ <strong>JobShield</strong> — Fake Job &amp; Internship Offer Detector •
+            BCA Final Year Project, <strong>PSGR Krishnammal College for Women</strong>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 @st.cache_resource
@@ -327,19 +877,23 @@ def init_nltk() -> None:
 def main() -> None:
     init_nltk()
     _init_form_state()
+    st.markdown(_CUSTOM_CSS, unsafe_allow_html=True)
+
     metrics = load_metrics()
     _render_sidebar(metrics)
+    _render_hero_header()
 
-    st.title("🛡️ JobShield — Fake Job & Internship Offer Detector")
-    st.caption(
-        "Detect fake or fraudulent job and internship offers from posting text and red-flag signals."
+    tab_analyze, tab_insights, tab_safety = st.tabs(
+        ["Analyze Offer", "Model Insights", "Safety Guide"]
     )
-
-    tab_analyze, tab_overview = st.tabs(["Analyze Offer", "Dataset & Model Metrics"])
     with tab_analyze:
         _render_analyzer_tab()
-    with tab_overview:
-        _render_overview_tab(metrics)
+    with tab_insights:
+        _render_model_insights_tab(metrics)
+    with tab_safety:
+        _render_safety_guide_tab()
+
+    _render_footer()
 
 
 if __name__ == "__main__":

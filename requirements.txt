@@ -8,3 +8,4 @@ scikit-learn==1.6.1
 streamlit==1.68.0
 joblib==1.6.0
 openpyxl==3.1.5
+pypdf==7.4.1
