@@ -1,10 +1,10 @@
-"""Prediction and explainability helper for JobShield."""
+"""Prediction, weighted red-flag scoring, and explainability helpers for JobShield."""
 
 from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -17,7 +17,6 @@ from sklearn.pipeline import Pipeline
 from src.preprocess import (
     MODEL_FEATURE_COLS,
     build_feature_dataframe,
-    clean_text,
     combine_job_fields,
 )
 
@@ -37,47 +36,80 @@ def _resolve_model_file(filename: str) -> Path:
 PIPELINE_PATH = _resolve_model_file("jobshield_pipeline.joblib")
 METRICS_PATH = _resolve_model_file("metrics.json")
 
-_RED_FLAG_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+_SHORT_DESCRIPTION_LENGTH = 200
+
+# (message, weight, compiled pattern)
+_WEIGHTED_RED_FLAG_PATTERNS: tuple[tuple[str, int, re.Pattern[str]], ...] = (
     (
         "Mentions upfront registration, training, or security fee/deposit",
+        30,
         re.compile(
-            r"\b(registration fee|training fee|security deposit|pay to apply|"
-            r"processing fee|refundable deposit|joining fee|kit fee)\b",
+            r"\b(registration fee|registration charge|training fee|kit fee|"
+            r"security deposit|pay to apply|processing fee|documentation fee|"
+            r"portal fee|onboarding fee|refundable deposit|joining fee|"
+            r"software login fee|agreement charge|munpanam)\b",
             re.IGNORECASE,
         ),
     ),
     (
-        "Directs applicants to personal chat apps or free webmail",
+        "Requests OTP, sensitive identity, or bank/card details upfront",
+        30,
         re.compile(
-            r"\b(whatsapp|telegram)\b|@(gmail|yahoo|hotmail|outlook)\.com\b",
+            r"\b(aadhaar|aadhar|pan card|bank account|bank passbook|ifsc|"
+            r"credit card|debit card|ssn|social security|otp|pin number)\b",
             re.IGNORECASE,
         ),
     ),
     (
-        "Uses high-pressure urgency or 'no interview / instant offer' wording",
+        "Directs applicants to WhatsApp or Telegram for recruiting",
+        20,
+        re.compile(r"\b(whatsapp|telegram)\b", re.IGNORECASE),
+    ),
+    (
+        "Uses a free personal email domain for hiring contact",
+        15,
         re.compile(
-            r"\b(urgent hiring|immediate joining|no interview|direct selection|"
-            r"limited slots|offer letter today|instant offer|guaranteed job)\b",
+            r"@(gmail|yahoo|hotmail|outlook|rediffmail|protonmail)\.com\b",
             re.IGNORECASE,
         ),
     ),
     (
-        "Promises unusually easy or daily cash payouts",
+        "Promises a guaranteed job, no interview, or instant offer",
+        20,
         re.compile(
-            r"\b(earn daily|daily payout|weekly payout|easy money|"
-            r"make money fast|unlimited income|zero experience required)\b",
+            r"\b(guaranteed job|no interview|direct selection|instant selection|"
+            r"instant offer|offer letter today|offer letter within|"
+            r"immediate joining|direct joining)\b",
             re.IGNORECASE,
         ),
     ),
     (
-        "Requests sensitive identity or banking details upfront",
+        "Promises unrealistic salary or unusually easy daily payouts",
+        20,
         re.compile(
-            r"\b(aadhaar|aadhar|pan card|bank account|credit card|debit card|"
-            r"ssn|social security|otp|pin number)\b",
+            r"\b(earn daily|daily payout|daily payment|weekly payout|"
+            r"daily income|easy money|make money fast|unlimited income|"
+            r"zero experience required)\b|"
+            r"(?:rs\.?|inr|₹)\s*[1-9]\d{3,}\s*(?:per day|daily|/day)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Contains shortened or obfuscated tracking links",
+        15,
+        re.compile(
+            r"\b(?:https?://)?(?:bit\.ly|tinyurl\.com|t\.co|goo\.gl|"
+            r"rb\.gy|cutt\.ly|shorturl\.at|is\.gd|ow\.ly)/\S+",
             re.IGNORECASE,
         ),
     ),
 )
+
+_METADATA_FLAG_WEIGHTS: dict[str, int] = {
+    "company_profile": 5,
+    "has_company_logo": 5,
+    "has_questions": 5,
+}
 
 
 @dataclass(frozen=True)
@@ -93,6 +125,9 @@ class PredictionResult:
     red_flags: list[str]
     top_suspicious_terms: list[tuple[str, float]]
     top_genuine_terms: list[tuple[str, float]]
+    red_flag_details: list[tuple[str, int]] = field(default_factory=list)
+    red_flag_score: int = 0
+    risk_score: int = 0
 
 
 @lru_cache(maxsize=1)
@@ -121,28 +156,83 @@ def get_decision_threshold(pipeline_path: Path = PIPELINE_PATH) -> float:
     return 0.5
 
 
+def evaluate_red_flags(
+    raw_text: str,
+    *,
+    description: str | None = None,
+    has_company_logo: bool | None = None,
+    has_questions: bool | None = None,
+    company_profile: str = "",
+) -> tuple[list[tuple[str, int]], int]:
+    """Identify weighted textual and metadata scam signals and compute 0-100 flag score."""
+    details: list[tuple[str, int]] = [
+        (message, weight)
+        for message, weight, pattern in _WEIGHTED_RED_FLAG_PATTERNS
+        if pattern.search(raw_text)
+    ]
+
+    effective_desc = raw_text if description is None else description
+    if not company_profile.strip() and len(effective_desc.strip()) < _SHORT_DESCRIPTION_LENGTH:
+        details.append(
+            (
+                "No company profile/background provided with a short description",
+                _METADATA_FLAG_WEIGHTS["company_profile"],
+            )
+        )
+    if has_company_logo is False:
+        details.append(
+            (
+                "Posting does not include a company logo",
+                _METADATA_FLAG_WEIGHTS["has_company_logo"],
+            )
+        )
+    if has_questions is False:
+        details.append(
+            (
+                "No screening questions included in the application",
+                _METADATA_FLAG_WEIGHTS["has_questions"],
+            )
+        )
+
+    capped_score = min(100, sum(weight for _, weight in details))
+    return details, capped_score
+
+
 def detect_red_flags(
     raw_text: str,
     *,
+    description: str | None = None,
     has_company_logo: bool | None = None,
     has_questions: bool | None = None,
     company_profile: str = "",
 ) -> list[str]:
-    """Identify common textual and metadata scam indicators."""
-    flags = [
-        message
-        for message, pattern in _RED_FLAG_PATTERNS
-        if pattern.search(raw_text)
-    ]
+    """Return human-readable red-flag warning messages."""
+    details, _ = evaluate_red_flags(
+        raw_text,
+        description=description,
+        has_company_logo=has_company_logo,
+        has_questions=has_questions,
+        company_profile=company_profile,
+    )
+    return [message for message, _ in details]
 
-    if not company_profile.strip():
-        flags.append("No company profile/background provided")
-    if has_company_logo is False:
-        flags.append("Posting does not include a company logo")
-    if has_questions is False:
-        flags.append("No screening questions included in the application")
 
-    return flags
+def compute_risk_score(fake_probability: float, red_flag_score: float) -> int:
+    """Combine ML fake probability (0-1) and red-flag score (0-100) into a 0-100 Risk Score."""
+    ml_component = min(max(fake_probability, 0.0), 1.0) * 100.0
+    flag_component = min(max(float(red_flag_score), 0.0), 100.0)
+    combined = round(0.65 * ml_component + 0.35 * flag_component)
+    return int(min(max(combined, 0), 100))
+
+
+def classify_risk_level(score: float) -> str:
+    """Map either a 0-100 risk score or a 0-1 probability to Low/Medium/High Risk."""
+    normalized = score * 100.0 if isinstance(score, float) and 0.0 < score <= 1.0 else float(score)
+    if normalized >= 65.0:
+        return "High Risk"
+    if normalized >= 35.0:
+        return "Medium Risk"
+    return "Low Risk"
 
 
 def _extract_top_terms(
@@ -200,15 +290,6 @@ def _extract_top_terms(
     return suspicious, genuine
 
 
-def classify_risk_level(fake_probability: float) -> str:
-    """Map predicted fraud probability to a human-readable risk tier."""
-    if fake_probability >= 0.65:
-        return "High Risk"
-    if fake_probability >= 0.35:
-        return "Medium Risk"
-    return "Low Risk"
-
-
 def predict_offer(
     *,
     description: str,
@@ -229,7 +310,7 @@ def predict_offer(
     telecommuting: bool | None = None,
     pipeline_path: Path = PIPELINE_PATH,
 ) -> PredictionResult:
-    """Classify a job or internship posting and return probabilities plus signals."""
+    """Classify a job or internship posting and return risk score, probabilities, and signals."""
     record = {
         "title": title,
         "location": location,
@@ -266,21 +347,28 @@ def predict_offer(
     is_fake = fake_prob >= threshold
 
     suspicious_terms, genuine_terms = _extract_top_terms(pipeline, cleaned)
-    red_flags = detect_red_flags(
+    red_flag_details, red_flag_score = evaluate_red_flags(
         combined_raw,
+        description=description,
         has_company_logo=has_company_logo,
         has_questions=has_questions,
         company_profile=company_profile,
     )
+    red_flags = [message for message, _ in red_flag_details]
+    risk_score = compute_risk_score(fake_prob, red_flag_score)
+    risk_level = classify_risk_level(risk_score)
 
     return PredictionResult(
         is_fake=is_fake,
         label="Fake / Suspicious Offer" if is_fake else "Likely Genuine Offer",
-        risk_level=classify_risk_level(fake_prob),
+        risk_level=risk_level,
         fake_probability=fake_prob,
         real_probability=real_prob,
         cleaned_preview=cleaned[:350],
         red_flags=red_flags,
         top_suspicious_terms=suspicious_terms,
         top_genuine_terms=genuine_terms,
+        red_flag_details=red_flag_details,
+        red_flag_score=red_flag_score,
+        risk_score=risk_score,
     )

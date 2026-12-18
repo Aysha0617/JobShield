@@ -231,22 +231,26 @@ def _render_analyzer_tab() -> None:
     st.divider()
     st.subheader("Analysis Result")
 
-    if result.is_fake:
-        st.error(f"**{result.label}** — **{result.risk_level}**")
+    if result.is_fake or result.risk_level == "High Risk":
+        st.error(f"**{result.label}** — **{result.risk_level}** (Risk Score: {result.risk_score}/100)")
     elif result.risk_level == "Medium Risk":
-        st.warning(f"**{result.label}** — **{result.risk_level}** (Review carefully)")
+        st.warning(f"**{result.label}** — **{result.risk_level}** (Risk Score: {result.risk_score}/100 — Review carefully)")
     else:
-        st.success(f"**{result.label}** — **{result.risk_level}**")
+        st.success(f"**{result.label}** — **{result.risk_level}** (Risk Score: {result.risk_score}/100)")
 
-    col_a, col_b, col_c = st.columns(3)
-    col_a.metric("Fake / Scam Probability", f"{result.fake_probability:.1%}")
-    col_b.metric("Genuine Probability", f"{result.real_probability:.1%}")
-    col_c.metric("Risk Tier", result.risk_level)
+    col_a, col_b, col_c, col_d = st.columns(4)
+    col_a.metric("Risk Score", f"{result.risk_score} / 100")
+    col_b.metric("Fake / Scam Probability", f"{result.fake_probability:.1%}")
+    col_c.metric("Genuine Probability", f"{result.real_probability:.1%}")
+    col_d.metric("Risk Tier", result.risk_level)
 
-    st.progress(min(max(result.fake_probability, 0.0), 1.0))
+    st.progress(min(max(result.risk_score / 100.0, 0.0), 1.0))
 
     st.markdown("#### Rule-Based Warning Signals")
-    if result.red_flags:
+    if result.red_flag_details:
+        for flag, weight in result.red_flag_details:
+            st.warning(f"• {flag} *(+{weight} risk weight)*")
+    elif result.red_flags:
         for flag in result.red_flags:
             st.warning(f"• {flag}")
     else:

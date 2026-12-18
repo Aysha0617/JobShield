@@ -11,7 +11,9 @@ from src.predict import (
     METRICS_PATH,
     PIPELINE_PATH,
     classify_risk_level,
+    compute_risk_score,
     detect_red_flags,
+    evaluate_red_flags,
     get_decision_threshold,
     load_metrics,
     predict_offer,
@@ -136,6 +138,7 @@ class TestPredictionAndArtifacts(unittest.TestCase):
         )
         self.assertFalse(genuine.is_fake)
         self.assertEqual(genuine.risk_level, "Low Risk")
+        self.assertLess(genuine.risk_score, 35)
 
         suspicious = predict_offer(
             title=SAMPLE_SUSPICIOUS["title"],
@@ -152,7 +155,9 @@ class TestPredictionAndArtifacts(unittest.TestCase):
         )
         self.assertTrue(suspicious.is_fake)
         self.assertEqual(suspicious.risk_level, "High Risk")
+        self.assertGreaterEqual(suspicious.risk_score, 65)
         self.assertGreater(len(suspicious.red_flags), 0)
+        self.assertGreater(suspicious.red_flag_score, 0)
 
         indian_scam = predict_offer(
             title="Veetla Irundhu Part Time Job - Daily Earn",
@@ -172,15 +177,51 @@ class TestPredictionAndArtifacts(unittest.TestCase):
 
     def test_detect_red_flags_and_risk_levels(self) -> None:
         flags = detect_red_flags(
-            "Pay a registration fee via WhatsApp for urgent hiring.",
+            "Pay a registration fee via WhatsApp for guaranteed job. Apply at bit.ly/scamjob or hr@gmail.com with OTP.",
+            description="Short text",
             has_company_logo=False,
             has_questions=False,
             company_profile="",
         )
-        self.assertGreaterEqual(len(flags), 5)
+        self.assertGreaterEqual(len(flags), 6)
+        self.assertEqual(classify_risk_level(80), "High Risk")
+        self.assertEqual(classify_risk_level(50), "Medium Risk")
+        self.assertEqual(classify_risk_level(10), "Low Risk")
         self.assertEqual(classify_risk_level(0.8), "High Risk")
         self.assertEqual(classify_risk_level(0.5), "Medium Risk")
         self.assertEqual(classify_risk_level(0.1), "Low Risk")
+
+    def test_weighted_red_flags_and_conditional_company_profile_warning(self) -> None:
+        long_desc = (
+            "Join our backend engineering team to build scalable Python services, REST APIs, "
+            "automated integration tests, and monitoring dashboards with senior mentors. "
+            "Applicants complete a coding assessment and two technical interviews."
+        )
+        long_flags, long_score = evaluate_red_flags(
+            long_desc, description=long_desc, company_profile=""
+        )
+        self.assertFalse(any("No company profile" in msg for msg, _ in long_flags))
+        self.assertEqual(long_score, 0)
+
+        short_desc = "Looking for intern to join immediately."
+        short_flags, short_score = evaluate_red_flags(
+            short_desc, description=short_desc, company_profile=""
+        )
+        self.assertTrue(any("No company profile" in msg for msg, _ in short_flags))
+        self.assertEqual(short_score, 5)
+
+        scam_text = (
+            "Pay registration fee Rs. 999, share OTP and bank account via WhatsApp or "
+            "hr@gmail.com, guaranteed job, earn daily, apply at https://bit.ly/fake123"
+        )
+        scam_details, scam_score = evaluate_red_flags(
+            scam_text, description=scam_text, company_profile="Unknown"
+        )
+        self.assertEqual(len(scam_details), 7)
+        self.assertEqual(scam_score, 100)
+        self.assertEqual(compute_risk_score(0.0, 0), 0)
+        self.assertEqual(compute_risk_score(1.0, 100), 100)
+        self.assertEqual(classify_risk_level(compute_risk_score(0.4, 70)), "Medium Risk")
 
 
 if __name__ == "__main__":
