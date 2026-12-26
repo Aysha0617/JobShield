@@ -261,5 +261,82 @@
         }
       }
     }
+  },
+  "step5_groupcv_experiment": {
+    "accepted": false,
+    "reason": "Original test set Fake Recall dropped from 0.8397 to 0.7786 (C=1.0) / 0.7863 (C=2.0), failing Step 5d gate (>= 0.8397). Kept pre-Step-5 Calibrated LinearSVC (Word + Structured) at threshold 0.37.",
+    "cv_method": "5-fold GroupKFold grouped by scam_type + style",
+    "expanded_dataset_rows": 17442,
+    "expanded_indian_rows": 2000,
+    "models": {
+      "Calibrated LinearSVC (Word + Char_wb + Concepts)": {
+        "decision_threshold": 0.28,
+        "groupcv_precision_fake_mean": 0.9455,
+        "groupcv_recall_fake_mean": 0.9032,
+        "groupcv_f1_fake_mean": 0.9234,
+        "combined_test_accuracy": 0.9880,
+        "combined_test_f1_fake": 0.9350,
+        "original_test_accuracy": 0.9864,
+        "original_test_precision_fake": 0.8870,
+        "original_test_recall_fake": 0.7786,
+        "original_test_f1_fake": 0.8293
+      },
+      "Logistic Regression (Word + Char_wb + Concepts)": {
+        "decision_threshold": 0.68,
+        "groupcv_precision_fake_mean": 0.9504,
+        "groupcv_recall_fake_mean": 0.8814,
+        "groupcv_f1_fake_mean": 0.9141,
+        "combined_test_accuracy": 0.9862,
+        "combined_test_f1_fake": 0.9250
+      },
+      "Random Forest (Word + Char_wb + Concepts)": {
+        "decision_threshold": 0.25,
+        "groupcv_precision_fake_mean": 0.9566,
+        "groupcv_recall_fake_mean": 0.8487,
+        "groupcv_f1_fake_mean": 0.8990,
+        "combined_test_accuracy": 0.9837,
+        "combined_test_f1_fake": 0.9076
+      }
+    }
+  },
+  "step7_evaluation_summary": {
+    "caught_rule": "risk_level in {Borderline, High Risk} (Risk Score >= 35, ML Fake promoted to Borderline, or Payment/Sensitive flag promoted to High Risk)",
+    "unseen_messages_all": {
+      "rows": 80,
+      "accuracy": 0.9500,
+      "precision_fake": 0.9286,
+      "recall_fake": 0.9750,
+      "f1_fake": 0.9512,
+      "confusion_matrix": [[37, 3], [1, 39]]
+    },
+    "holdout_messages_seen0": {
+      "rows": 43,
+      "accuracy": 0.9767,
+      "precision_fake": 0.9444,
+      "recall_fake": 1.0000,
+      "f1_fake": 0.9714,
+      "confusion_matrix": [[25, 1], [0, 17]]
+    },
+    "holdout_messages_all": {
+      "rows": 46,
+      "accuracy": 0.9783,
+      "precision_fake": 0.9474,
+      "recall_fake": 1.0000,
+      "f1_fake": 0.9730,
+      "confusion_matrix": [[27, 1], [0, 18]]
+    },
+    "fresh_messages_seen0": {
+      "rows": 1,
+      "accuracy": 1.0000,
+      "confusion_matrix": [[1, 0], [0, 0]]
+    },
+    "fresh_messages_all": {
+      "rows": 3,
+      "accuracy": 1.0000,
+      "precision_fake": 1.0000,
+      "recall_fake": 1.0000,
+      "f1_fake": 1.0000,
+      "confusion_matrix": [[1, 0], [0, 2]]
+    }
   }
 }

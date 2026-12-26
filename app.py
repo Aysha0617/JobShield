@@ -12,6 +12,7 @@ import pandas as pd
 import streamlit as st
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
+from sklearn.metrics import accuracy_score, confusion_matrix
 
 from src.predict import METRICS_PATH, PredictionResult, load_metrics, predict_offer
 from src.preprocess import ensure_nltk_resources
@@ -362,6 +363,92 @@ def extract_text_from_upload(filename: str, raw_bytes: bytes) -> str:
     raise ValueError("Unsupported file type. Please upload a .pdf or .txt file.")
 
 
+def run_batch_check(raw_bytes: bytes) -> tuple[pd.DataFrame, dict[str, Any] | None]:
+    """Validate and classify a CSV containing a `text` column (and optional `label` column)."""
+    if not raw_bytes or not raw_bytes.strip():
+        raise ValueError("The uploaded CSV file is empty.")
+
+    try:
+        df = pd.read_csv(io.BytesIO(raw_bytes))
+    except Exception as exc:
+        raise ValueError("Could not read this file as a valid CSV.") from exc
+
+    if df.empty or len(df.columns) == 0:
+        raise ValueError("The uploaded CSV has no rows to analyze.")
+
+    normalized_cols = {str(c).strip().lower(): c for c in df.columns}
+    if "text" not in normalized_cols:
+        raise ValueError(
+            "Missing required `text` column. Please upload a CSV with a `text` column."
+        )
+    text_col = normalized_cols["text"]
+    id_col = normalized_cols.get("id")
+    label_col = normalized_cols.get("label")
+
+    rows: list[dict[str, Any]] = []
+    y_true: list[int] = []
+    y_pred: list[int] = []
+
+    for idx, row in df.iterrows():
+        raw_text = "" if pd.isna(row[text_col]) else str(row[text_col]).strip()
+        row_id = row[id_col] if id_col is not None and pd.notna(row[id_col]) else idx + 1
+        if not raw_text:
+            rows.append(
+                {
+                    "id": row_id,
+                    "text": "",
+                    "risk_score": 0,
+                    "risk_level": "Invalid / Empty",
+                    "ml_probability": 0.0,
+                    "red_flags": "Empty text row skipped",
+                }
+            )
+            continue
+
+        res = predict_offer(description=raw_text)
+        flags_str = "; ".join(f"{m} ({w:+d})" for m, w in res.red_flag_details) or "None"
+        entry: dict[str, Any] = {
+            "id": row_id,
+            "text": raw_text[:120] + ("..." if len(raw_text) > 120 else ""),
+            "risk_score": res.risk_score,
+            "risk_level": res.risk_level,
+            "ml_probability": round(res.fake_probability, 4),
+            "red_flags": flags_str,
+        }
+
+        if label_col is not None and pd.notna(row[label_col]):
+            try:
+                lbl = int(row[label_col])
+                if lbl in (0, 1):
+                    entry["label"] = lbl
+                    y_true.append(lbl)
+                    y_pred.append(1 if res.risk_level in {"Borderline", "High Risk"} else 0)
+            except (TypeError, ValueError):
+                pass
+        rows.append(entry)
+
+    result_df = pd.DataFrame(rows)
+    eval_summary: dict[str, Any] | None = None
+    if y_true:
+        eval_summary = {
+            "count": len(y_true),
+            "accuracy": round(float(accuracy_score(y_true, y_pred)), 4),
+            "confusion_matrix": confusion_matrix(y_true, y_pred, labels=[0, 1]).tolist(),
+        }
+    return result_df, eval_summary
+
+
+def _style_batch_risk_level(val: object) -> str:
+    text = str(val)
+    if text == "High Risk":
+        return "background-color: rgba(239, 68, 68, 0.28); color: #FECACA; font-weight: 700;"
+    if text in {"Borderline", "Medium Risk"}:
+        return "background-color: rgba(245, 158, 11, 0.25); color: #FDE68A; font-weight: 700;"
+    if text == "Low Risk":
+        return "background-color: rgba(16, 185, 129, 0.22); color: #A7F3D0; font-weight: 600;"
+    return ""
+
+
 def highlight_suspicious_text(
     raw_text: str,
     suspicious_terms: list[tuple[str, float]],
@@ -416,10 +503,10 @@ def _render_risk_meter(result: PredictionResult) -> None:
         color = "#EF4444"
         accent = "#FCA5A5"
         badge = "🚨 High Risk"
-    elif result.risk_level == "Medium Risk":
+    elif result.risk_level == "Borderline":
         color = "#F59E0B"
         accent = "#FCD34D"
-        badge = "⚠️ Medium Risk"
+        badge = "⚠️ Borderline (Verify before you trust)"
     else:
         color = "#10B981"
         accent = "#6EE7B7"
@@ -470,7 +557,7 @@ def _render_red_flag_chips(result: PredictionResult) -> None:
 
 def _render_action_box(result: PredictionResult) -> None:
     st.markdown("#### What should I do?")
-    if result.risk_level == "High Risk" or result.is_fake:
+    if result.risk_level == "High Risk":
         st.markdown(
             """
             <div class="js-action-box js-action-high">
@@ -485,15 +572,15 @@ def _render_action_box(result: PredictionResult) -> None:
             """,
             unsafe_allow_html=True,
         )
-    elif result.risk_level == "Medium Risk":
+    elif result.risk_level == "Borderline":
         st.markdown(
             """
             <div class="js-action-box js-action-med">
-                <strong>Proceed with caution and verify before applying.</strong>
+                <strong>Verify before you trust this offer.</strong>
                 <ul style="margin: 0.45rem 0 0 1.2rem;">
                     <li>Check whether the recruiter uses an official company domain email instead of Gmail/Yahoo/Outlook.</li>
                     <li>Verify the company website, LinkedIn profile, and physical address independently.</li>
-                    <li>Legitimate employers conduct real interviews and never ask for fees to issue an offer letter.</li>
+                    <li>Legitimate employers conduct real interviews and never ask for fees or sensitive IDs before interviewing.</li>
                 </ul>
             </div>
             """,
@@ -668,6 +755,10 @@ def _render_analyzer_tab() -> None:
     col_d.metric("Risk Level", result.risk_level)
 
     _render_red_flag_chips(result)
+    if result.trust_signals:
+        st.markdown("#### Trust Signals Detected")
+        for sig in result.trust_signals:
+            st.success(f"✓ {sig} *(-5 risk weight)*")
     _render_action_box(result)
 
     text_for_highlight = "\n".join(part for part in (title.strip(), description.strip()) if part)
@@ -856,6 +947,56 @@ def _render_safety_guide_tab() -> None:
     )
 
 
+def _render_batch_check_tab() -> None:
+    st.subheader("Batch Check (CSV Upload)")
+    st.write(
+        "Upload a CSV file containing a `text` column (and an optional `label` column with `0` for genuine and `1` for scam) "
+        "to score multiple job or internship messages at once."
+    )
+    batch_file = st.file_uploader(
+        "Upload CSV for Batch Check",
+        type=["csv"],
+        key="batch_csv_uploader",
+        help="Required column: text. Optional columns: id, label (0 or 1).",
+    )
+    if batch_file is None:
+        return
+
+    try:
+        result_df, eval_summary = run_batch_check(batch_file.getvalue())
+    except ValueError as exc:
+        st.error(str(exc))
+        return
+    except FileNotFoundError as exc:
+        st.error(str(exc))
+        return
+
+    st.success(f"Analyzed {len(result_df)} rows from `{batch_file.name}`.")
+    if eval_summary is not None:
+        c1, c2 = st.columns(2)
+        c1.metric("Batch Accuracy", f"{eval_summary['accuracy']:.2%}")
+        c2.metric("Labeled Rows", f"{eval_summary['count']}")
+        cm_df = pd.DataFrame(
+            eval_summary["confusion_matrix"],
+            index=["Actual Genuine (0)", "Actual Scam (1)"],
+            columns=["Predicted Low (0)", "Predicted Flagged (1)"],
+        )
+        st.markdown("**Batch Confusion Matrix**")
+        st.dataframe(cm_df, width="stretch")
+
+    styled = result_df.style.map(_style_batch_risk_level, subset=["risk_level"])
+    st.dataframe(styled, width="stretch", hide_index=True)
+
+    csv_bytes = result_df.to_csv(index=False).encode("utf-8")
+    st.download_button(
+        label="Download Batch Results (CSV)",
+        data=csv_bytes,
+        file_name="jobshield_batch_results.csv",
+        mime="text/csv",
+        width="stretch",
+    )
+
+
 def _render_footer() -> None:
     st.markdown(
         """
@@ -883,11 +1024,13 @@ def main() -> None:
     _render_sidebar(metrics)
     _render_hero_header()
 
-    tab_analyze, tab_insights, tab_safety = st.tabs(
-        ["Analyze Offer", "Model Insights", "Safety Guide"]
+    tab_analyze, tab_batch, tab_insights, tab_safety = st.tabs(
+        ["Analyze Offer", "Batch Check", "Model Insights", "Safety Guide"]
     )
     with tab_analyze:
         _render_analyzer_tab()
+    with tab_batch:
+        _render_batch_check_tab()
     with tab_insights:
         _render_model_insights_tab(metrics)
     with tab_safety:

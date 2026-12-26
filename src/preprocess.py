@@ -17,6 +17,8 @@ from nltk.corpus import stopwords
 from nltk.stem import WordNetLemmatizer
 from nltk.tokenize import word_tokenize
 
+from src.concepts import extract_concept_features
+
 TEXT_FIELDS: tuple[str, ...] = (
     "title",
     "location",
@@ -42,6 +44,11 @@ NUMERIC_FEATURES: tuple[str, ...] = (
     "text_length",
     "moneyamount_count",
     "urgency_word_count",
+    "payment_demand",
+    "sensitive_data",
+    "bait",
+    "channel",
+    "trust_signal",
 )
 
 MODEL_FEATURE_COLS: tuple[str, ...] = ("cleaned_text",) + NUMERIC_FEATURES
@@ -408,4 +415,20 @@ def build_feature_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         .str.count(_URGENCY_RE)
         .astype(float)
     )
+
+    company_profiles = (
+        working["company_profile"].fillna("").astype(str).tolist()
+        if "company_profile" in working.columns
+        else [""] * len(working)
+    )
+    concept_rows = [
+        extract_concept_features(raw_text, company_profile=cp)
+        for raw_text, cp in zip(
+            working["combined_text"].fillna("").astype(str).tolist(),
+            company_profiles,
+        )
+    ]
+    concept_df = pd.DataFrame(concept_rows, index=working.index)
+    for col in ("payment_demand", "sensitive_data", "bait", "channel", "trust_signal"):
+        working[col] = concept_df[col].astype(float)
     return working

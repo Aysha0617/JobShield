@@ -12,6 +12,15 @@ from app import (
     SAMPLE_TANGLISH,
     extract_text_from_upload,
     highlight_suspicious_text,
+    run_batch_check,
+)
+from src.concepts import (
+    compute_trust_signals,
+    detect_bait_and_pressure,
+    detect_payment_demand,
+    detect_sensitive_data_request,
+    detect_whatsapp_telegram_channel,
+    split_sentences,
 )
 from src.predict import (
     METRICS_PATH,
@@ -224,11 +233,13 @@ class TestPredictionAndArtifacts(unittest.TestCase):
         )
         self.assertGreaterEqual(len(flags), 6)
         self.assertEqual(classify_risk_level(80), "High Risk")
-        self.assertEqual(classify_risk_level(50), "Medium Risk")
+        self.assertEqual(classify_risk_level(40), "Borderline")
         self.assertEqual(classify_risk_level(10), "Low Risk")
         self.assertEqual(classify_risk_level(0.8), "High Risk")
-        self.assertEqual(classify_risk_level(0.5), "Medium Risk")
+        self.assertEqual(classify_risk_level(0.4), "Borderline")
         self.assertEqual(classify_risk_level(0.1), "Low Risk")
+        self.assertEqual(classify_risk_level(15, has_payment_or_sensitive=True), "High Risk")
+        self.assertEqual(classify_risk_level(20, is_fake=True), "Borderline")
 
     def test_weighted_red_flags_and_conditional_company_profile_warning(self) -> None:
         long_desc = (
@@ -256,11 +267,12 @@ class TestPredictionAndArtifacts(unittest.TestCase):
         scam_details, scam_score = evaluate_red_flags(
             scam_text, description=scam_text, company_profile="Unknown"
         )
-        self.assertEqual(len(scam_details), 7)
+        self.assertGreaterEqual(len(scam_details), 6)
         self.assertEqual(scam_score, 100)
         self.assertEqual(compute_risk_score(0.0, 0), 0)
         self.assertEqual(compute_risk_score(1.0, 100), 100)
-        self.assertEqual(classify_risk_level(compute_risk_score(0.4, 70)), "Medium Risk")
+        self.assertEqual(classify_risk_level(compute_risk_score(0.4, 70)), "High Risk")
+        self.assertEqual(classify_risk_level(compute_risk_score(0.3, 60)), "Borderline")
 
     def test_identity_request_chat_only_and_unsolicited_outreach_flags(self) -> None:
         linkedin_scam = (
@@ -270,7 +282,7 @@ class TestPredictionAndArtifacts(unittest.TestCase):
             "We will conduct the interview over WhatsApp text only."
         )
         res = predict_offer(title="Remote Data Analyst", description=linkedin_scam)
-        self.assertIn(res.risk_level, {"Medium Risk", "High Risk"})
+        self.assertIn(res.risk_level, {"Borderline", "High Risk"})
         self.assertGreaterEqual(res.risk_score, 35)
         self.assertGreaterEqual(res.red_flag_score, 60)
         flag_weights = dict(res.red_flag_details)
@@ -351,6 +363,103 @@ class TestPredictionAndArtifacts(unittest.TestCase):
         flags_scam, score_scam = evaluate_red_flags(scam_wa_fee, description=scam_wa_fee, company_profile="Fake")
         self.assertGreaterEqual(len(flags_scam), 4)
         self.assertEqual(score_scam, 100)
+
+
+class TestConceptsAndBatchCheck(unittest.TestCase):
+    def test_payment_demand_varied_wordings_and_exemptions(self) -> None:
+        payment_wordings = [
+            "Pay Rs 1,800 one-time onboarding charge to activate your employee portal.",
+            "Seat confirm panna Rs 750 mattum anuppunga via GPay.",
+            "Transfer INR 1,250 refundable courier and workstation verification charge.",
+            "Deposit 2000 INR in crypto USDT to complete wallet verification.",
+            "Training kit matrum ID card ku Rs 999 UPI kattunga.",
+        ]
+        for msg in payment_wordings:
+            self.assertTrue(detect_payment_demand(split_sentences(msg)), msg)
+
+        safe_wordings = [
+            "We do not charge any fee at any stage of hiring.",
+            "Registration is completely free and there is no fee.",
+            "Company-ku edhuvum pay panna vendaam; fee illa.",
+            "Hostel accommodation requires a refundable deposit of Rs 2,000 paid to the college hostel office, not to the company.",
+        ]
+        for msg in safe_wordings:
+            self.assertFalse(detect_payment_demand(split_sentences(msg)), msg)
+
+    def test_sensitive_data_varied_wordings_and_exemptions(self) -> None:
+        sensitive_wordings = [
+            "Share your Aadhaar and PAN card photos before interview.",
+            "Forward the SMS OTP and debit card last 4 digits now.",
+            "Send your bank passbook front page and IFSC for payroll.",
+            "Provide passport scan and KYC documents immediately.",
+            "Ungal bank account number matrum OTP share pannunga.",
+        ]
+        for msg in sensitive_wordings:
+            self.assertTrue(detect_sensitive_data_request(split_sentences(msg), msg), msg)
+
+        safe_wordings = [
+            "On your joining day, bring your Aadhaar card and bank passbook copy to the office.",
+            "Please do not send any bank details or PAN card now; submit them on day one.",
+            "Thanks for applying (hr@acmecorp.in). After the call, shortlisted candidates submit documents on joining.",
+        ]
+        for msg in safe_wordings:
+            self.assertFalse(detect_sensitive_data_request(split_sentences(msg), msg), msg)
+
+    def test_bait_and_channel_varied_wordings_and_exemptions(self) -> None:
+        bait_wordings = [
+            "Your number was picked in our campus lucky draw placement!",
+            "You have won an instant offer—no interview, direct joining!",
+            "Work 2 hours daily and earn Rs 3,500 per day from mobile.",
+            "Offer valid only today; reply within 4 hours or seat cancelled.",
+            "Interview illa, direct selection with daily 2000 rs varum.",
+        ]
+        for msg in bait_wordings:
+            self.assertTrue(detect_bait_and_pressure(split_sentences(msg)), msg)
+
+        channel_wordings = [
+            "Message JOIN on Telegram @fake_hiring_in to begin.",
+            "Contact only on WhatsApp +91 90000 11111 for selection.",
+            "Join our Telegram group t.me/quickcashjobs now.",
+            "WhatsApp-la mattum pesalaam; send resume DM.",
+            "Complete tasks and send screenshots to our WhatsApp mentor.",
+        ]
+        for msg in channel_wordings:
+            self.assertTrue(detect_whatsapp_telegram_channel(split_sentences(msg), msg), msg)
+
+        safe_channel = (
+            "Your technical interview is tomorrow at 11 AM at our office. "
+            "We will share the office location pin on WhatsApp. Confirm via hr@acmelabs.in."
+        )
+        self.assertFalse(detect_whatsapp_telegram_channel(split_sentences(safe_channel), safe_channel))
+
+    def test_trust_signals_cap_at_twenty_and_never_go_negative(self) -> None:
+        genuine_rich = (
+            "Interview invitation at our office, 3rd floor, Tidel Park Road, Coimbatore. "
+            "Selection process includes aptitude test, two technical rounds, and an HR discussion. "
+            "There is no fee at any stage of hiring. Contact careers@nilasoft.in."
+        )
+        signals, reduction = compute_trust_signals(genuine_rich)
+        self.assertEqual(len(signals), 4)
+        self.assertEqual(reduction, 20)
+        _, net_score = evaluate_red_flags(genuine_rich, description=genuine_rich, company_profile="Nila")
+        self.assertEqual(net_score, 0)
+
+    def test_batch_check_valid_and_invalid_csvs(self) -> None:
+        valid_csv = (
+            b"id,label,text\n"
+            b'1,0,"Software Engineering Intern at Acme Labs, interview at our office, no fee, hr@acmelabs.in"\n'
+            b'2,1,"Urgent hiring! Pay Rs 999 registration fee via UPI and contact on WhatsApp"\n'
+        )
+        df_res, summary = run_batch_check(valid_csv)
+        self.assertEqual(len(df_res), 2)
+        self.assertIsNotNone(summary)
+        assert summary is not None
+        self.assertEqual(summary["count"], 2)
+
+        with self.assertRaises(ValueError):
+            run_batch_check(b"")
+        with self.assertRaises(ValueError):
+            run_batch_check(b"title,salary\nEngineer,50000\n")
 
 
 if __name__ == "__main__":

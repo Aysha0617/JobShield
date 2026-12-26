@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.compose import ColumnTransformer
+from sklearn.ensemble import RandomForestClassifier
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
@@ -26,8 +27,7 @@ from sklearn.metrics import (
     recall_score,
     roc_auc_score,
 )
-from sklearn.model_selection import StratifiedKFold, cross_val_predict, train_test_split
-from sklearn.naive_bayes import MultinomialNB
+from sklearn.model_selection import GroupKFold, cross_val_predict, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import MaxAbsScaler
 from sklearn.svm import LinearSVC
@@ -57,8 +57,8 @@ BASELINE_METRICS_PATH = MODEL_DIR / "metrics_baseline.json"
 _DEDUP_CLEAN_RE = re.compile(r"[^a-z0-9]+")
 
 
-def _build_feature_transformer(*, include_char_ngrams: bool = False) -> ColumnTransformer:
-    """Create a ColumnTransformer combining TF-IDF features with structured signals."""
+def _build_feature_transformer(*, include_char_ngrams: bool = True) -> ColumnTransformer:
+    """Create a ColumnTransformer combining word TF-IDF, char_wb TF-IDF, and structured + concept features."""
     transformers: list[tuple[str, Any, Any]] = [
         (
             "word_tfidf",
@@ -77,10 +77,10 @@ def _build_feature_transformer(*, include_char_ngrams: bool = False) -> ColumnTr
                 "char_tfidf",
                 TfidfVectorizer(
                     analyzer="char_wb",
-                    ngram_range=(3, 4),
-                    max_features=12000,
+                    ngram_range=(2, 5),
+                    max_features=20000,
                     sublinear_tf=True,
-                    min_df=5,
+                    min_df=4,
                 ),
                 "cleaned_text",
             )
@@ -92,34 +92,7 @@ def _build_feature_transformer(*, include_char_ngrams: bool = False) -> ColumnTr
 def build_candidate_pipelines() -> dict[str, Pipeline]:
     """Create candidate ColumnTransformer + classifier pipelines for comparison."""
     return {
-        "Logistic Regression (Word + Structured)": Pipeline(
-            [
-                ("features", _build_feature_transformer(include_char_ngrams=False)),
-                (
-                    "clf",
-                    LogisticRegression(
-                        max_iter=1000,
-                        class_weight="balanced",
-                        C=2.0,
-                        random_state=42,
-                    ),
-                ),
-            ]
-        ),
-        "Calibrated LinearSVC (Word + Structured)": Pipeline(
-            [
-                ("features", _build_feature_transformer(include_char_ngrams=False)),
-                (
-                    "clf",
-                    CalibratedClassifierCV(
-                        estimator=LinearSVC(class_weight="balanced", random_state=42),
-                        cv=3,
-                        method="sigmoid",
-                    ),
-                ),
-            ]
-        ),
-        "Calibrated LinearSVC (Word + Char_wb + Structured)": Pipeline(
+        "Calibrated LinearSVC (Word + Char_wb + Concepts)": Pipeline(
             [
                 ("features", _build_feature_transformer(include_char_ngrams=True)),
                 (
@@ -132,10 +105,33 @@ def build_candidate_pipelines() -> dict[str, Pipeline]:
                 ),
             ]
         ),
-        "Multinomial Naive Bayes (Word + Structured)": Pipeline(
+        "Logistic Regression (Word + Char_wb + Concepts)": Pipeline(
             [
-                ("features", _build_feature_transformer(include_char_ngrams=False)),
-                ("clf", MultinomialNB(alpha=0.5)),
+                ("features", _build_feature_transformer(include_char_ngrams=True)),
+                (
+                    "clf",
+                    LogisticRegression(
+                        max_iter=1000,
+                        class_weight="balanced",
+                        C=2.0,
+                        random_state=42,
+                    ),
+                ),
+            ]
+        ),
+        "Random Forest (Word + Char_wb + Concepts)": Pipeline(
+            [
+                ("features", _build_feature_transformer(include_char_ngrams=True)),
+                (
+                    "clf",
+                    RandomForestClassifier(
+                        n_estimators=150,
+                        max_depth=40,
+                        class_weight="balanced_subsample",
+                        random_state=42,
+                        n_jobs=-1,
+                    ),
+                ),
             ]
         ),
     }
@@ -214,18 +210,20 @@ def run_cross_validation_with_tuning(
     x_train: pd.DataFrame,
     y_train: pd.Series,
     *,
+    groups: pd.Series | np.ndarray,
     n_splits: int = 5,
     min_precision: float = 0.85,
     precision_mask: np.ndarray | None = None,
 ) -> tuple[float, dict[str, float]]:
-    """Run StratifiedKFold CV, tune threshold on OOF predictions, and compute CV metrics."""
-    cv = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=42)
+    """Run 5-fold GroupKFold CV, tune threshold on OOF predictions, and compute CV metrics."""
+    cv = GroupKFold(n_splits=n_splits)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         oof_probs = cross_val_predict(
             pipeline,
             x_train,
             y_train,
+            groups=groups,
             cv=cv,
             method="predict_proba",
             n_jobs=-1,
@@ -244,8 +242,8 @@ def run_cross_validation_with_tuning(
     fold_f1s: list[float] = []
     fold_aucs: list[float] = []
 
-    y_arr = y_train.to_numpy()
-    for _, val_idx in cv.split(x_train, y_arr):
+    y_arr = y_true_arr = y_train.to_numpy()
+    for _, val_idx in cv.split(x_train, y_true_arr, groups=groups):
         val_true = y_arr[val_idx]
         val_prob = oof_probs[val_idx]
         val_pred = (val_prob >= threshold).astype(int)
@@ -428,6 +426,19 @@ def train_and_save(
         feature_df, test_size=0.2, random_state=42
     )
     orig_train_mask = (train_sources == "original").to_numpy()
+
+    # Build GroupKFold groups: synthetic Indian rows grouped strictly by scam_type + style;
+    # original rows receive unique per-row group IDs so folds stay stratified across templates.
+    train_meta = feature_df.loc[x_train.index]
+    scam_types = train_meta["scam_type"].fillna("").astype(str) if "scam_type" in train_meta.columns else pd.Series("", index=x_train.index)
+    styles = train_meta["style"].fillna("").astype(str) if "style" in train_meta.columns else pd.Series("", index=x_train.index)
+    train_groups = pd.Series(
+        [
+            f"{st}__{sy}" if (src == "indian_scams" and (st or sy)) else f"orig_{idx}"
+            for idx, src, st, sy in zip(x_train.index, train_sources, scam_types, styles)
+        ],
+        index=x_train.index,
+    )
     y = feature_df["fraudulent"].astype(int)
 
     candidates = build_candidate_pipelines()
@@ -438,11 +449,12 @@ def train_and_save(
     best_score = (-1.0, -1.0)
 
     for name, pipeline in candidates.items():
-        print(f"Running 5-fold StratifiedKFold CV + threshold tuning for {name}...")
+        print(f"Running 5-fold GroupKFold CV + threshold tuning for {name}...")
         threshold, cv_metrics = run_cross_validation_with_tuning(
             pipeline,
             x_train,
             y_train,
+            groups=train_groups,
             n_splits=5,
             min_precision=0.85,
             precision_mask=orig_train_mask if orig_train_mask.any() else None,
