@@ -222,9 +222,9 @@ def classify_risk_level(
     normalized = score * 100.0 if isinstance(score, float) and 0.0 < score <= 1.0 else float(score)
     if has_payment_or_sensitive or normalized >= 50.0:
         return "High Risk"
-    if has_weak_payment and has_trust_signal:
+    if normalized >= 35.0 or is_fake:
         return "Borderline"
-    if has_weak_payment or normalized >= 35.0 or is_fake:
+    if has_weak_payment and not has_trust_signal:
         return "Borderline"
     return "Low Risk"
 

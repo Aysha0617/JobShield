@@ -598,21 +598,20 @@ class TestConceptsAndBatchCheck(unittest.TestCase):
             self.assertTrue(detect_whatsapp_telegram_channel(split_sentences(msg), msg), msg)
 
     def test_rule3_escalation_requires_directed_demand_and_respects_trust_signals(self) -> None:
-        # Weak/ambiguous payment concept + trust signals -> Borderline (not High Risk)
+        # Weak/ambiguous payment concept WITH trust signals -> NO escalation (Low Risk when score < 35)
         weak_with_trust_1 = (
             "Junior QA Intern at Kaveri Systems. Apply via careers@kaverisystems.in. "
             "Technical interview at our office next Monday. Note: standard agreement deposit terms apply."
         )
         res1 = predict_offer(title="Junior QA Intern", description=weak_with_trust_1)
-        self.assertEqual(res1.risk_level, "Borderline")
+        self.assertEqual(res1.risk_level, "Low Risk")
 
         weak_with_trust_2 = (
             "Backend Developer role with structured aptitude test and coding assignment at our office. "
             "Contact recruitment@pixelworks.in. Portal activation terms exist only for full-time badges."
         )
         res2 = predict_offer(title="Backend Developer", description=weak_with_trust_2)
-        self.assertIn(res2.risk_level, {"Low Risk", "Borderline"})
-        self.assertNotEqual(res2.risk_level, "High Risk")
+        self.assertEqual(res2.risk_level, "Low Risk")
 
         # Negated fee or company-borne expense must NOT escalate to High Risk
         company_borne = (
@@ -622,9 +621,15 @@ class TestConceptsAndBatchCheck(unittest.TestCase):
         res3 = predict_offer(title="Graduate Engineer Trainee", description=company_borne)
         self.assertEqual(res3.risk_level, "Low Risk")
 
-        # Level mapping direct check: weak payment + trust signal => Borderline
+        # Level mapping direct check:
+        # weak payment + trust signal => NO escalation (Low Risk at score=18)
         self.assertEqual(
             classify_risk_level(18, has_payment_or_sensitive=False, has_weak_payment=True, has_trust_signal=True),
+            "Low Risk",
+        )
+        # weak payment WITHOUT trust signal => Borderline at most (not High Risk)
+        self.assertEqual(
+            classify_risk_level(18, has_payment_or_sensitive=False, has_weak_payment=True, has_trust_signal=False),
             "Borderline",
         )
         # Directed candidate payment/sensitive demands => High Risk
@@ -634,6 +639,41 @@ class TestConceptsAndBatchCheck(unittest.TestCase):
             r = predict_offer(description=text)
             self.assertEqual(r.risk_level, "High Risk")
         self.assertEqual(classify_payment_demand(split_sentences(directed_scam_1)), "strong")
+
+    def test_payment_categories_genuine_exemptions_and_scam_detection(self) -> None:
+        # 6+ Genuine cases across all non-demand categories (must NOT trigger payment demand)
+        genuine_category_cases = [
+            # 1. Money flowing from company to candidate (paid internship / stipend / salary)
+            "Our robotics division offers paid internships at Rs 14,000 monthly stipend with hardware lab access.",
+            # 2. Reimbursement / travel allowance paid by company
+            "Outstation interviewees receive travel allowance up to Rs 2,500 reimbursed directly by the company.",
+            # 3. Negated fee across comma-separated list
+            "We never ask candidates for money, processing charge, or security deposit at any hiring stage.",
+            # 4. Fee explicitly waived / exempt
+            "The technical aptitude fee is completely waived for college placement applicants.",
+            # 5. Third-party university / hostel fee outside hiring
+            "Students opting for campus housing pay a refundable caution deposit directly to the university hostel warden, not to the company.",
+            # 6. Informational / external exam mention with no recruiter payment request
+            "Applicants who already hold an NPTEL university examination fee receipt from last term may mention it in their CV.",
+        ]
+        for msg in genuine_category_cases:
+            self.assertEqual(classify_payment_demand(split_sentences(msg)), "none", msg)
+            self.assertFalse(detect_payment_demand(split_sentences(msg)), msg)
+
+        # 6+ Scam cases that MUST still trigger strongly (including 2 Tanglish)
+        scam_category_cases = [
+            "Pay a refundable deposit of Rs 2,200 via UPI before your employee kit is shipped.",
+            "Transfer Rs 650 onboarding and ID card charge to confirm your seat for onboarding.",
+            "Courier verification fee of Rs 499 must be sent via PhonePe before portal activation.",
+            "Mandatory training certificate charge is INR 1,500 through Paytm wallet.",
+            # Tanglish 1
+            "Uniform matrum kit bag ku Rs 850 GPay-la udane anuppunga, apram refund aagum.",
+            # Tanglish 2
+            "Selection confirm panna Rs 600 registration kattanum, Google Pay number mail-la irukku.",
+        ]
+        for msg in scam_category_cases:
+            self.assertEqual(classify_payment_demand(split_sentences(msg)), "strong", msg)
+            self.assertTrue(detect_payment_demand(split_sentences(msg)), msg)
 
     def test_clean_text_fixed_sample_and_nltk_retry_and_diagnostics(self) -> None:
         fixed_sample = (

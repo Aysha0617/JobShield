@@ -31,13 +31,25 @@ _PAYMENT_RE = re.compile(
     r"activate\s+(?:your\s+)?(?:employee\s+)?(?:account|portal|id)|"
     r"account\s+activation|portal\s+activate|munpanam|starter\s+slab)\b"
     r"|\b(?:upi|gpay|google\s*pay|phonepe|paytm|crypto|usdt|wallet\s+verification)\b"
-    r"|\b(?:pay|paid|paying|send|transfer|transferring|deposit|remit|buy)\b[^.\n]{0,45}"
+    r"|\b(?:pay|paying|send|sending|transfer|transferring|deposit|depositing|remit|remitting)\b[^.\n]{0,45}"
     r"(?:\b(?:rs\.?|inr|usd)\s*\d[\d,]*|\$\s*\d[\d,]*|₹\s*\d[\d,]*|\d[\d,]*\s*(?:rs|inr)\b)"
+    r"|\b(?:fee|fees|charge|charges|deposit|cost)\b[^.\n]{0,25}\b(?:must|has|have|needs?)\s+to\s+be\s+paid\b"
     r"|(?:\b(?:rs\.?|inr)\s*\d[\d,]*|₹\s*\d[\d,]*|\d[\d,]*\s*(?:rs|inr)\b)[^.\n]{0,45}"
     r"\b(?:fee|fees|charge|charges|deposit|mattum|kattunga|kattanum|anuppunga|anupunga|"
     r"pay\s+pannunga|pay\s+panna|send\s+pannunga|deposit\s+panna|deposit\s+pannunga|"
     r"transfer|confirm|activate|unlock|kit|uniform|courier|badge|certificate)\b"
     r"|ரூ\.?\s*\d[\d,]*[^.\n]{0,35}(?:செலுத்தவும்|அனுப்பவும்|deposit|charge|fee)"
+    r")",
+    re.IGNORECASE,
+)
+
+_MONEY_TO_CANDIDATE_RE = re.compile(
+    r"(?:"
+    r"\b(?:paid\s+(?:internship|internships|position|role|opportunity|training|fellowship|apprenticeship|stipend|salary|monthly|weekly)|"
+    r"stipend(?:\s+of)?|salary(?:\s+of)?|pay\s+(?:you|candidates?|interns?)\s+(?:a\s+)?(?:stipend|salary|allowance|reimbursement)|"
+    r"(?:travel|relocation|internet|food)\s+allowance|reimburse(?:d|ment)?)\b"
+    r"|\b(?:borne|paid|covered|reimbursed|sponsored|funded)\s+by\s+(?:the\s+)?(?:company|employer|us)\b"
+    r"|\bcompany\s+(?:pays|covers|reimburses|provides)\b"
     r")",
     re.IGNORECASE,
 )
@@ -102,21 +114,34 @@ _FEE_NEGATION_RE = re.compile(
     r"(?:\s+(?!interview|experience|targets?\b)[^\s,;.!?]+){0,4}\s+"
     r"\b(?:fee|fees|charge|charges|charged|deposit|deposits|payment|payments|registration|cost|costs|kattanam)\b"
     r"|\b(?:do\s+not|don't|will\s+not|won't|never|no\s+need\s+to|not\s+need\s+to|not\s+required\s+to|not\s+have\s+to)\b"
-    r"(?:\s+[^\s,;.!?]+){0,3}\s+\b(?:pay|paying|send|transfer|deposit|charge|ask)\b"
+    r"(?:\s+[^\s,;.!?]+){0,3}\s+\b(?:pay|paying|send|transfer|deposit|charge|ask|collect|demand|request|require)\b"
     r"|\b(?:fee|fees|charge|charges|deposit|deposits|payment|payments|registration|cost|costs|kattanam|pay\s+panna)\b"
-    r"(?:\s+[^\s,;.!?]+){0,4}\s+\b(?:illa|venaam|vendaam|kedaiyadhu|nil|zero)\b"
+    r"(?:\s+[^\s,;.!?]+){0,4}\s+\b(?:illa|venaam|vendaam|kedaiyadhu|nil|zero|waived|exempt|exempted)\b"
     r"|\b(?:registration|assessment|test|training|joining|interview|application|portal)\b"
     r"(?:\s+[^\s,;.!?]+){0,3}\s+\b(?:(?:is|are)\s+(?:completely\s+|totally\s+|100%\s+)?free|completely\s+free|free\s+of\s+(?:cost|charge))\b"
     r"|\bfree\s+of\s+(?:cost|charge|fee|fees)\b|\bfree\s+(?:to|for)\s+(?:apply|register|all)\b"
     r"|\bprovided\s+(?:by\s+the\s+company\s+)?free\b"
+    r"|\b(?:waived|exempt(?:ed)?\s+from\s+(?:any\s+)?(?:fee|fees|charge|charges|deposit|payment))\b"
     r"|கட்டணம்\s+எதுவும்\s+இல்லை|முற்றிலும்\s+இலவசம்"
     r")",
     re.IGNORECASE,
 )
 
+_SENTENCE_ANTI_FEE_RE = re.compile(
+    r"(?:"
+    r"\b(?:never|do\s+not|don't|will\s+not|won't|does\s+not|doesn't)\b[^.!\n]{0,35}"
+    r"\b(?:ask(?:\s+[a-z]+){0,2}\s+for|charge|collect|demand|request|require)\b[^.!\n]{0,80}"
+    r"\b(?:fee|fees|charge|charges|deposit|deposits|payment|payments|money|amount)\b"
+    r"|\b(?:no|zero|nil|without)\s+(?:any\s+|hidden\s+|upfront\s+|extra\s+)?(?:fee|fees|charge|charges|deposit|payment|cost|registration\s+fee)\b"
+    r"|\b(?:fee|fees|charge|charges|deposit|registration)\b[^.!\n]{0,25}\b(?:waived|exempt|exempted)\b"
+    r"|\b(?:fee\s+illa|fee\s+edhuvum\s+illa|edhuvum\s+pay\s+panna\s+vendaam|kattanam\s+(?:edhuvum\s+)?illa)\b"
+    r")",
+    re.IGNORECASE,
+)
+
 _COMPANY_BORNE_COST_RE = re.compile(
-    r"\b(?:borne|paid|covered|reimbursed|sponsored|handled)\s+by\s+(?:the\s+)?(?:company|employer|us)\b"
-    r"|\bcompany\s+(?:pays|covers|reimburses|provides)\b",
+    r"\b(?:borne|paid|covered|reimbursed|sponsored|funded|handled)\s+by\s+(?:the\s+)?(?:company|employer|us)\b"
+    r"|\bcompany\s+(?:pays|covers|reimburses|provides|sponsors|funds)\b",
     re.IGNORECASE,
 )
 
@@ -125,21 +150,28 @@ _STRONG_CANDIDATE_PAYMENT_RE = re.compile(
     r"\b(?:upi|gpay|google\s*pay|phonepe|paytm|crypto|usdt)\b"
     r"|\b(?:pay\s+to\s+apply|seat\s+confirm(?:ation)?\s+(?:fee|charge|payment|panna)|"
     r"activate\s+(?:your\s+)?(?:employee\s+)?(?:account|portal|id))\b"
-    r"|\b(?:pay|paid|paying|send|transfer|transferring|deposit|remit)\b[^.\n]{0,45}"
-    r"(?:\b(?:rs\.?|inr|usd|fee|fees|charge|charges|deposit|amount)\b|[$₹]\s*\d)"
+    r"|\b(?:pay|paying|send|sending|transfer|transferring|deposit|depositing|remit|remitting)\b[^.\n]{0,45}"
+    r"(?:\b(?:rs\.?|inr|usd|fee|fees|charge|charges|deposit|amount|kit|uniform|courier|badge)\b|[$₹]\s*\d)"
+    r"|\b(?:fee|fees|charge|charges|deposit)\s+(?:of|is)\s+(?:\b(?:rs\.?|inr|usd)\s*\d|\$\s*\d|₹\s*\d|\d[\d,]*\s*(?:rs|inr)\b)"
+    r"|\b(?:\b(?:rs\.?|inr)\s*\d[\d,]*|₹\s*\d[\d,]*|\$\s*\d[\d,]*|\d[\d,]*\s*(?:rs|inr)\b)[^.\n]{0,30}"
+    r"\b(?:registration|training|kit|uniform|courier|processing|onboarding|activation|security|caution)\s+(?:fee|fees|charge|charges|deposit)\b"
     r"|(?:\b(?:rs\.?|inr)\s*\d[\d,]*|₹\s*\d[\d,]*|\d[\d,]*\s*(?:rs|inr)\b)[^.\n]{0,45}"
     r"\b(?:kattunga|kattanum|anuppunga|anupunga|pay\s+pannunga|pay\s+panna|"
     r"send\s+pannunga|deposit\s+panna|deposit\s+pannunga|mattum)\b"
     r"|\b(?:you\s+(?:must|have\s+to|need\s+to|should)|candidates?\s+(?:must|need\s+to|should)|"
-    r"required\s+to)\s+(?:pay|send|transfer|deposit)\b"
+    r"required\s+to|mandatory\s+to)\s+(?:pay|send|transfer|deposit)\b"
     r"|ரூ\.?\s*\d[\d,]*[^.\n]{0,35}(?:செலுத்தவும்|அனுப்பவும்|deposit|charge|fee)"
     r")",
     re.IGNORECASE,
 )
 
 _COLLEGE_HOSTEL_EXEMPT_RE = re.compile(
+    r"(?:"
     r"\bhostel\b[^.\n]{0,80}\b(?:college|warden|not\s+to\s+the\s+company|company-ku\s+illa)\b"
-    r"|\b(?:college\s+hostel|hostel\s+(?:office|warden))\b",
+    r"|\b(?:college\s+hostel|hostel\s+(?:office|warden)|not\s+(?:payable\s+)?to\s+(?:the\s+)?company|company-ku\s+illa)\b"
+    r"|\b(?:payable|paid)\s+(?:directly\s+)?to\s+(?:the\s+)?(?:college|university|institute|hostel|mess|examination\s+board|exam\s+board|government\s+portal)\b"
+    r"|\b(?:university|college|board|certification|nptel|coursera|government)\s+(?:exam(?:ination)?|tuition|hostel)\s+(?:fee|fees|deposit)\b"
+    r")",
     re.IGNORECASE,
 )
 
@@ -357,6 +389,21 @@ def _is_fee_clause_negated(clause: str) -> bool:
     return False
 
 
+def _has_company_flow_only(clause: str) -> bool:
+    """Return True if clause only describes money flowing from company to candidate."""
+    if not _MONEY_TO_CANDIDATE_RE.search(clause):
+        return False
+    # Do not exempt if the clause also has a candidate-directed fee/UPI demand.
+    if re.search(
+        r"\b(?:upi|gpay|phonepe|paytm|kattunga|kattanum|anuppunga|"
+        r"registration\s+fee|kit\s+fee|security\s+deposit|seat\s+confirm\w*\s+fee)\b",
+        clause,
+        re.IGNORECASE,
+    ):
+        return False
+    return True
+
+
 def classify_payment_demand(sentences: list[str]) -> str:
     """Return 'none', 'weak', or 'strong' for non-negated candidate payment demands."""
     strong_found = False
@@ -368,13 +415,22 @@ def classify_payment_demand(sentences: list[str]) -> str:
         if _COLLEGE_HOSTEL_EXEMPT_RE.search(sent):
             continue
 
+        sentence_waived = bool(_SENTENCE_ANTI_FEE_RE.search(sent))
         clauses = [c.strip() for c in _CLAUSE_SPLIT_RE.split(sent) if c.strip()] or [sent]
         for clause in clauses:
             if not _PAYMENT_RE.search(clause):
                 continue
+            if _has_company_flow_only(clause):
+                continue
             if _is_fee_clause_negated(clause):
                 continue
-            if _STRONG_CANDIDATE_PAYMENT_RE.search(clause):
+
+            is_strong = bool(_STRONG_CANDIDATE_PAYMENT_RE.search(clause))
+            if sentence_waived and not is_strong:
+                # Comma-separated passive fee/deposit list inside a no-fee/never-ask sentence.
+                continue
+
+            if is_strong:
                 strong_found = True
             else:
                 weak_found = True
