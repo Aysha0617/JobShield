@@ -17,6 +17,7 @@ from app import (
     run_batch_check,
 )
 from src.concepts import (
+    classify_payment_demand,
     compute_trust_signals,
     detect_bait_and_pressure,
     detect_payment_demand,
@@ -43,7 +44,10 @@ from src.preprocess import (
     build_feature_dataframe,
     clean_text,
     combine_job_fields,
+    ensure_nltk_resources,
+    get_nltk_diagnostics,
 )
+import src.preprocess as preprocess_mod
 
 
 class TestPreprocessing(unittest.TestCase):
@@ -546,6 +550,132 @@ class TestConceptsAndBatchCheck(unittest.TestCase):
         scam_text = _collect_rendered_text(at)
         self.assertIn("High Risk", scam_text)
         self.assertNotIn("Medium Risk", scam_text)
+
+    def test_rule1_negation_with_up_to_four_intervening_words(self) -> None:
+        negated_cases = [
+            "There is no registration fee to attend our coding drive.",
+            "We do not charge any upfront processing fee at any hiring stage.",
+            "Candidates join without paying any security or verification deposit.",
+            "This trainee drive carries nil or zero application fee for graduates.",
+            "Onboarding is provided free of any service charge by our team.",
+            "We will never collect any registration deposit from applicants.",
+            "Applicants don't pay any certification fee during selection.",
+            "We will not request any training portal fee at all.",
+            "Campus drive-la registration fee edhuvum illa, deposit vendaam matrum fee venaam.",
+            "The online technical assessment is completely free for shortlisted applicants.",
+        ]
+        for msg in negated_cases:
+            self.assertFalse(detect_payment_demand(split_sentences(msg)), msg)
+
+        still_scams = [
+            "Pay a registration fee of Rs 500 to confirm enrollment.",
+            "Send Rs 750 immediately to confirm your seat today.",
+            "No interview, just pay Rs 300 via GPay and begin work.",
+            "Transfer INR 1,250 training kit fee through Paytm now.",
+        ]
+        for msg in still_scams:
+            self.assertTrue(detect_payment_demand(split_sentences(msg)), msg)
+
+    def test_rule2_whatsapp_support_vs_recruiting_and_doc_collection(self) -> None:
+        safe_support_or_logistics = [
+            "For any doubts about the coding link, message us on WhatsApp or mail hr@novatechlabs.in.",
+            "Your technical interview is at our office tomorrow; we will send location pin on WhatsApp.",
+            "The round runs on Google Meet at 3 PM; ping WhatsApp only for schedule support.",
+            "Need help accessing the test portal? Reach out on Telegram or write to careers@bluepeak.in.",
+            "Campus drive timing clarifications are shared on WhatsApp; contact placement@riverstone.in.",
+        ]
+        for msg in safe_support_or_logistics:
+            self.assertFalse(detect_whatsapp_telegram_channel(split_sentences(msg), msg), msg)
+
+        unsafe_channel_uses = [
+            "Interview selection will happen only over WhatsApp text chat; reach careers@company.in.",
+            "Complete 5 daily rating tasks on Telegram to earn bonus payouts; email hr@company.in.",
+            "Pay Rs 400 activation fee and message screenshot on WhatsApp +91 90000 11111.",
+            "Send Aadhaar, PAN card, and passport photos on WhatsApp for KYC verification; hr@company.in.",
+            "Contact us directly on WhatsApp +91 98888 77777 for immediate joining details.",
+        ]
+        for msg in unsafe_channel_uses:
+            self.assertTrue(detect_whatsapp_telegram_channel(split_sentences(msg), msg), msg)
+
+    def test_rule3_escalation_requires_directed_demand_and_respects_trust_signals(self) -> None:
+        # Weak/ambiguous payment concept + trust signals -> Borderline (not High Risk)
+        weak_with_trust_1 = (
+            "Junior QA Intern at Kaveri Systems. Apply via careers@kaverisystems.in. "
+            "Technical interview at our office next Monday. Note: standard agreement deposit terms apply."
+        )
+        res1 = predict_offer(title="Junior QA Intern", description=weak_with_trust_1)
+        self.assertEqual(res1.risk_level, "Borderline")
+
+        weak_with_trust_2 = (
+            "Backend Developer role with structured aptitude test and coding assignment at our office. "
+            "Contact recruitment@pixelworks.in. Portal activation terms exist only for full-time badges."
+        )
+        res2 = predict_offer(title="Backend Developer", description=weak_with_trust_2)
+        self.assertIn(res2.risk_level, {"Low Risk", "Borderline"})
+        self.assertNotEqual(res2.risk_level, "High Risk")
+
+        # Negated fee or company-borne expense must NOT escalate to High Risk
+        company_borne = (
+            "Graduate Engineer Trainee at Solaris Tech. Write to talent@solaristech.in for "
+            "a panel interview at our office. Travel cost is reimbursed by the company and there is no fee."
+        )
+        res3 = predict_offer(title="Graduate Engineer Trainee", description=company_borne)
+        self.assertEqual(res3.risk_level, "Low Risk")
+
+        # Level mapping direct check: weak payment + trust signal => Borderline
+        self.assertEqual(
+            classify_risk_level(18, has_payment_or_sensitive=False, has_weak_payment=True, has_trust_signal=True),
+            "Borderline",
+        )
+        # Directed candidate payment/sensitive demands => High Risk
+        directed_scam_1 = "Pay Rs 999 seat confirmation fee through PhonePe before 5 PM."
+        directed_scam_2 = "Send your Aadhaar card, PAN card, and SMS OTP right now to hr.quick@gmail.com."
+        for text in (directed_scam_1, directed_scam_2):
+            r = predict_offer(description=text)
+            self.assertEqual(r.risk_level, "High Risk")
+        self.assertEqual(classify_payment_demand(split_sentences(directed_scam_1)), "strong")
+
+    def test_clean_text_fixed_sample_and_nltk_retry_and_diagnostics(self) -> None:
+        fixed_sample = (
+            "Hiring Software Interns! Visit https://example.com or hr@acme.in. "
+            "No registration fee (Rs 500 saved), phone +91 9876543210."
+        )
+        expected = (
+            "hiring software intern visit urltoken emailtoken "
+            "registration fee rs moneyamount saved phone phonenumber"
+        )
+        self.assertEqual(clean_text(fixed_sample), expected)
+
+        # Retry up to 3 times on failure and fallback matches expected cleaned text
+        _get_stop_words.cache_clear()
+        _get_lemmatizer.cache_clear()
+        prev_ready = preprocess_mod._NLTK_READY
+        try:
+            preprocess_mod._NLTK_READY = False
+            with (
+                patch("src.preprocess._nltk_resource_exists", return_value=False),
+                patch("src.preprocess.nltk.download") as mock_dl,
+            ):
+                ensure_nltk_resources(max_retries=3)
+            self.assertEqual(mock_dl.call_count, 15)  # 5 resources x 3 retries
+
+            with (
+                patch("src.preprocess.ensure_nltk_resources"),
+                patch("src.preprocess.stopwords.words", side_effect=LookupError("missing")),
+                patch("src.preprocess.word_tokenize", side_effect=LookupError("missing")),
+                patch("src.preprocess.WordNetLemmatizer.lemmatize", side_effect=LookupError("missing")),
+            ):
+                diag = get_nltk_diagnostics()
+                self.assertTrue(diag["any_fallback"])
+                self.assertEqual(diag["stopwords"], "fallback")
+                self.assertEqual(diag["wordnet"], "fallback")
+                self.assertEqual(diag["punkt"], "fallback")
+                self.assertEqual(clean_text(fixed_sample), expected)
+        finally:
+            preprocess_mod._NLTK_READY = prev_ready
+            _get_stop_words.cache_clear()
+            _get_lemmatizer.cache_clear()
+            get_nltk_diagnostics()
 
 
 if __name__ == "__main__":

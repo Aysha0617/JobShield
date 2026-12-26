@@ -42,18 +42,97 @@ _PAYMENT_RE = re.compile(
     re.IGNORECASE,
 )
 
+_FEE_NEGATION_WORDS: tuple[str, ...] = (
+    "no",
+    "not",
+    "without",
+    "nil",
+    "zero",
+    "never",
+    "don't",
+    "won't",
+    "illa",
+    "venaam",
+    "vendaam",
+)
+_FEE_TARGET_NOUNS: frozenset[str] = frozenset(
+    {
+        "fee",
+        "fees",
+        "charge",
+        "charges",
+        "charged",
+        "deposit",
+        "deposits",
+        "payment",
+        "payments",
+        "registration",
+        "cost",
+        "costs",
+        "kattanam",
+    }
+)
+_FEE_STRONG_NEGATOR_WORDS: frozenset[str] = frozenset(
+    {"not", "never", "don't", "won't", "without", "do not", "will not"}
+)
+_FEE_ACTION_VERBS: frozenset[str] = frozenset(
+    {"pay", "paying", "paid", "send", "sending", "transfer", "charge", "charged", "ask"}
+)
+_NEGATION_BLOCKERS: frozenset[str] = frozenset(
+    {
+        "interview",
+        "interviews",
+        "experience",
+        "target",
+        "targets",
+        "exam",
+        "exams",
+        "resume",
+        "kattunga",
+        "anuppunga",
+        "anupunga",
+    }
+)
+
+_CLAUSE_SPLIT_RE = re.compile(r"[,;:\n]+|\b(?:but|however|just|then)\b", re.IGNORECASE)
+
 _FEE_NEGATION_RE = re.compile(
     r"(?:"
-    r"\b(?:no\s+fee|no\s+fees|zero\s+fee|zero\s+fees|zero\s+cost|without\s+any\s+fee|"
-    r"there\s+is\s+no\s+fee|no\s+fee\s+(?:is\s+)?charged|never\s+(?:ask\s+for|charge)\s+(?:any\s+)?(?:otp|deposit|fee)|"
-    r"do\s+not\s+charge|don't\s+charge|not\s+charge\s+(?:any\s+)?fee|"
-    r"do\s+not\s+pay|don't\s+pay|do\s+not\s+need\s+to\s+pay|"
-    r"registration\s+(?:is\s+)?(?:completely\s+)?free|free\s+of\s+(?:cost|charge)|"
-    r"free\s+(?:a|to)\s+(?:apply|register)|provided\s+(?:by\s+the\s+company\s+)?free|"
-    r"fee\s+edhuvum\s+illa|edhuvum\s+fee\s+illa|fee\s+illa|fee\s+kedaiyadhu|"
-    r"kattanam\s+(?:edhuvum\s+)?illa|edhuvum\s+kattanam\s+illa|"
-    r"pay\s+panna\s+vendaam|edhuvum\s+pay\s+panna\s+vendaam)\b"
+    r"\b(?:no|not|without|nil|zero|never|do\s+not|don't|will\s+not|won't|free\s+of)\b"
+    r"(?:\s+(?!interview|experience|targets?\b)[^\s,;.!?]+){0,4}\s+"
+    r"\b(?:fee|fees|charge|charges|charged|deposit|deposits|payment|payments|registration|cost|costs|kattanam)\b"
+    r"|\b(?:do\s+not|don't|will\s+not|won't|never|no\s+need\s+to|not\s+need\s+to|not\s+required\s+to|not\s+have\s+to)\b"
+    r"(?:\s+[^\s,;.!?]+){0,3}\s+\b(?:pay|paying|send|transfer|deposit|charge|ask)\b"
+    r"|\b(?:fee|fees|charge|charges|deposit|deposits|payment|payments|registration|cost|costs|kattanam|pay\s+panna)\b"
+    r"(?:\s+[^\s,;.!?]+){0,4}\s+\b(?:illa|venaam|vendaam|kedaiyadhu|nil|zero)\b"
+    r"|\b(?:registration|assessment|test|training|joining|interview|application|portal)\b"
+    r"(?:\s+[^\s,;.!?]+){0,3}\s+\b(?:(?:is|are)\s+(?:completely\s+|totally\s+|100%\s+)?free|completely\s+free|free\s+of\s+(?:cost|charge))\b"
+    r"|\bfree\s+of\s+(?:cost|charge|fee|fees)\b|\bfree\s+(?:to|for)\s+(?:apply|register|all)\b"
+    r"|\bprovided\s+(?:by\s+the\s+company\s+)?free\b"
     r"|கட்டணம்\s+எதுவும்\s+இல்லை|முற்றிலும்\s+இலவசம்"
+    r")",
+    re.IGNORECASE,
+)
+
+_COMPANY_BORNE_COST_RE = re.compile(
+    r"\b(?:borne|paid|covered|reimbursed|sponsored|handled)\s+by\s+(?:the\s+)?(?:company|employer|us)\b"
+    r"|\bcompany\s+(?:pays|covers|reimburses|provides)\b",
+    re.IGNORECASE,
+)
+
+_STRONG_CANDIDATE_PAYMENT_RE = re.compile(
+    r"(?:"
+    r"\b(?:upi|gpay|google\s*pay|phonepe|paytm|crypto|usdt)\b"
+    r"|\b(?:pay\s+to\s+apply|seat\s+confirm(?:ation)?\s+(?:fee|charge|payment|panna)|"
+    r"activate\s+(?:your\s+)?(?:employee\s+)?(?:account|portal|id))\b"
+    r"|\b(?:pay|paid|paying|send|transfer|transferring|deposit|remit)\b[^.\n]{0,45}"
+    r"(?:\b(?:rs\.?|inr|usd|fee|fees|charge|charges|deposit|amount)\b|[$₹]\s*\d)"
+    r"|(?:\b(?:rs\.?|inr)\s*\d[\d,]*|₹\s*\d[\d,]*|\d[\d,]*\s*(?:rs|inr)\b)[^.\n]{0,45}"
+    r"\b(?:kattunga|kattanum|anuppunga|anupunga|pay\s+pannunga|pay\s+panna|"
+    r"send\s+pannunga|deposit\s+panna|deposit\s+pannunga|mattum)\b"
+    r"|\b(?:you\s+(?:must|have\s+to|need\s+to|should)|candidates?\s+(?:must|need\s+to|should)|"
+    r"required\s+to)\s+(?:pay|send|transfer|deposit)\b"
+    r"|ரூ\.?\s*\d[\d,]*[^.\n]{0,35}(?:செலுத்தவும்|அனுப்பவும்|deposit|charge|fee)"
     r")",
     re.IGNORECASE,
 )
@@ -77,7 +156,8 @@ _SENSITIVE_DATA_RE = re.compile(
 
 _SENSITIVE_EXEMPT_RE = re.compile(
     r"(?:"
-    r"\b(?:do\s+not\s+send|don't\s+send|not\s+send|never\s+ask\s+for|"
+    r"\b(?:do\s+not\s+send|don't\s+send|not\s+send|never\s+(?:send|share|ask\s+for|request)|"
+    r"will\s+not\s+ask\s+for|do\s+not\s+ask\s+for|"
     r"on\s+(?:your\s+)?joining|joining\s+(?:day|date|appo)|joining-appo|"
     r"first\s+day|after\s+joining|at\s+the\s+office\s+on\s+day\s+one|"
     r"bring\s+(?:your\s+)?|carry\s+(?:your\s+)?|kondu\s+vaanga|"
@@ -121,7 +201,8 @@ _CHAT_ONLY_INTERVIEW_RE = re.compile(
     r"(?:"
     r"\b(?:interview|hiring|screening|selection)\b[^.\n]{0,55}\b"
     r"(?:whatsapp|telegram|text(?:\s+chat)?\s+only|chat\s+only)\b"
-    r"|\b(?:whatsapp|telegram)\s+(?:text|chat)?\s*only\b"
+    r"|\b(?:whatsapp|telegram)(?:\s+(?:text|chat))?\s*only"
+    r"(?!\s+for\s+(?:location|pin|directions|address|schedule|reminder|details|doubts?|quer(?:y|ies)|support|help|assistance|clarification))\b"
     r"|\b(?:whatsapp|telegram)-la\s+mattum\b"
     r"|\b(?:text|chat)[- ]only\s+(?:interview|hiring|screening)\b"
     r"|(?:whatsapp|telegram)\s+text\s+chat-[\w]+"
@@ -159,14 +240,25 @@ _OFFICIAL_INTERVIEW_RE = re.compile(
     re.IGNORECASE,
 )
 _LOGISTICS_ONLY_RE = re.compile(
-    r"\b(?:location|pin|directions|address|schedule|reminder|details)\b",
+    r"\b(?:location|pin|directions|address|venue|schedule|timings?|updates?|reminder|details|"
+    r"doubt|doubts|query|queries|support\w*|help\w*|assist|assistance|question|questions|"
+    r"clarifications?|clarify|enquir\w*|reach\s+out)\b",
     re.IGNORECASE,
 )
 _CHAT_SCAM_ACTION_RE = re.compile(
-    r"\b(?:only\s+on\s+whatsapp|whatsapp\s+only|whatsapp\s+text\s+only|whatsapp-la\s+mattum|"
+    r"\b(?:only\s+on\s+whatsapp|"
+    r"(?:whatsapp|telegram)(?:\s+text)?\s+only(?!\s+for\s+(?:location|pin|directions|address|schedule|reminder|details|doubts?|quer(?:y|ies)|support|help|assistance|clarification))|"
+    r"whatsapp-la\s+mattum|"
     r"telegram\s+chat|telegram\s+group|join\s+group|join\s+our|channel|task|tasks|"
-    r"pay|fee|charge|deposit|upi|gpay|phonepe|paytm|kattunga|kattanum|anuppunga|"
-    r"dm|direct\s+selection|no\s+interview|text\s+only)\b",
+    r"upi|gpay|phonepe|paytm|kattunga|kattanum|anuppunga|"
+    r"dm|direct\s+selection|no\s+interview|text\s+only|"
+    r"interview\s+(?:on|via|over|through)\s+(?:whatsapp|telegram))\b",
+    re.IGNORECASE,
+)
+_WA_DOC_COLLECTION_RE = re.compile(
+    r"\b(?:send|share|submit|forward|upload|anuppu\w*|anupu\w*)\b[^.\n]{0,65}\b"
+    r"(?:aadhaar|aadhar|pan|passport|passbook|id\s+proof|id\s+copy|copy\s+of\s+(?:your\s+)?id|"
+    r"certificate|certificates|photo|photograph|selfie|kyc|document|documents|resume|cv)\b",
     re.IGNORECASE,
 )
 
@@ -234,15 +326,69 @@ def has_free_personal_email(text: str) -> bool:
     return any(domain in _FREE_EMAIL_DOMAINS for domain in domains)
 
 
-def detect_payment_demand(sentences: list[str]) -> bool:
-    """Concept (a): upfront payment, fee, deposit, UPI, or Tanglish payment request."""
+def _is_fee_clause_negated(clause: str) -> bool:
+    """Return True if a clause negates a fee/charge/deposit/payment/registration word."""
+    if _FEE_NEGATION_RE.search(clause) or _COMPANY_BORNE_COST_RE.search(clause):
+        return True
+
+    tokens = re.findall(r"[a-z']+|[0-9]+", clause.lower())
+    n = len(tokens)
+    for idx in range(n):
+        neg_len = 0
+        neg_tok = tokens[idx]
+        if idx + 1 < n and f"{tokens[idx]} {tokens[idx + 1]}" in {"do not", "will not", "free of"}:
+            neg_len = 2
+            neg_tok = f"{tokens[idx]} {tokens[idx + 1]}"
+        elif neg_tok in _FEE_NEGATION_WORDS:
+            neg_len = 1
+        if neg_len == 0:
+            continue
+
+        start_look = idx + neg_len
+        max_look = min(n, start_look + 5)  # up to 4 intervening words before target
+        for j in range(start_look, max_look):
+            tok = tokens[j]
+            if tok in _NEGATION_BLOCKERS:
+                break
+            if tok in _FEE_TARGET_NOUNS:
+                return True
+            if neg_tok in _FEE_STRONG_NEGATOR_WORDS and tok in _FEE_ACTION_VERBS:
+                return True
+    return False
+
+
+def classify_payment_demand(sentences: list[str]) -> str:
+    """Return 'none', 'weak', or 'strong' for non-negated candidate payment demands."""
+    strong_found = False
+    weak_found = False
+
     for sent in sentences:
         if not _PAYMENT_RE.search(sent):
             continue
-        if _FEE_NEGATION_RE.search(sent) or _COLLEGE_HOSTEL_EXEMPT_RE.search(sent):
+        if _COLLEGE_HOSTEL_EXEMPT_RE.search(sent):
             continue
-        return True
-    return False
+
+        clauses = [c.strip() for c in _CLAUSE_SPLIT_RE.split(sent) if c.strip()] or [sent]
+        for clause in clauses:
+            if not _PAYMENT_RE.search(clause):
+                continue
+            if _is_fee_clause_negated(clause):
+                continue
+            if _STRONG_CANDIDATE_PAYMENT_RE.search(clause):
+                strong_found = True
+            else:
+                weak_found = True
+
+    if strong_found:
+        return "strong"
+    if weak_found:
+        return "weak"
+    return "none"
+
+
+def detect_payment_demand(sentences: list[str]) -> bool:
+    """Concept (a): upfront payment, fee, deposit, UPI, or Tanglish payment request."""
+    return classify_payment_demand(sentences) != "none"
 
 
 def detect_sensitive_data_request(sentences: list[str], full_text: str) -> bool:
@@ -289,14 +435,21 @@ def detect_bait_and_pressure(sentences: list[str]) -> bool:
 
 
 def detect_whatsapp_telegram_channel(sentences: list[str], full_text: str) -> bool:
-    """Concept (e1): WhatsApp/Telegram recruiting (exempt location/schedule sharing for office/Meet/Zoom)."""
-    has_official_interview = bool(_OFFICIAL_INTERVIEW_RE.search(full_text))
+    """Concept (e1): WhatsApp/Telegram recruiting (exempt support/logistics when official email/interview present)."""
+    has_official_anchor = has_official_domain_email(full_text) or bool(
+        _OFFICIAL_INTERVIEW_RE.search(full_text)
+    )
     for sent in sentences:
         if not _WHATSAPP_TELEGRAM_RE.search(sent):
             continue
-        if _CHAT_SCAM_ACTION_RE.search(sent):
+        if (
+            _CHAT_SCAM_ACTION_RE.search(sent)
+            or _WA_DOC_COLLECTION_RE.search(sent)
+            or detect_chat_only_interview(sent)
+            or detect_payment_demand([sent])
+        ):
             return True
-        if has_official_interview and _LOGISTICS_ONLY_RE.search(sent):
+        if has_official_anchor and _LOGISTICS_ONLY_RE.search(sent):
             continue
         return True
     return False
@@ -329,7 +482,7 @@ def compute_trust_signals(text: str) -> tuple[list[str], int]:
         signals.append("Uses an official company domain email")
     if _OFFICE_INTERVIEW_RE.search(text) and _INTERVIEW_MENTION_RE.search(text):
         signals.append("Specifies an office location with an in-person interview")
-    if _FEE_NEGATION_RE.search(text):
+    if any(_is_fee_clause_negated(s) for s in split_sentences(text)):
         signals.append("Explicitly states no fee is charged")
     if _MULTI_STAGE_PROCESS_RE.search(text):
         signals.append("Describes a structured multi-stage interview process")

@@ -6,21 +6,23 @@ Rule for evaluation: a scam (`label=1`) counts as caught when Risk Level is **Bo
 
 | Dataset | Subset | Rows | Accuracy | Fake Precision | Fake Recall | Fake F1 | Confusion Matrix `[[TN, FP], [FN, TP]]` |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `unseen_messages.csv` | All rows | 80 | 0.9500 | 0.9286 | 0.9750 | 0.9512 | `[[37, 3], [1, 39]]` |
-| `unseen_messages.csv` | `seen=0` only | 80 | 0.9500 | 0.9286 | 0.9750 | 0.9512 | `[[37, 3], [1, 39]]` |
+| `unseen_messages.csv` | All rows | 80 | 0.9250 | 0.8864 | 0.9750 | 0.9286 | `[[35, 5], [1, 39]]` |
+| `unseen_messages.csv` | `seen=0` only | 80 | 0.9250 | 0.8864 | 0.9750 | 0.9286 | `[[35, 5], [1, 39]]` |
 | `holdout_messages.csv` | All rows | 46 | 0.9783 | 0.9474 | 1.0000 | 0.9730 | `[[27, 1], [0, 18]]` |
 | `holdout_messages.csv` | `seen=0` only | 43 | 0.9767 | 0.9444 | 1.0000 | 0.9714 | `[[25, 1], [0, 17]]` |
 | `fresh_messages.csv` | All rows | 3 | 1.0000 | 1.0000 | 1.0000 | 1.0000 | `[[1, 0], [0, 2]]` |
 | `fresh_messages.csv` | `seen=0` only | 1 | 1.0000 | 0.0000 | 0.0000 | 0.0000 | `[[1, 0], [0, 0]]` |
-| `Combined (All Files)` | All rows | 129 | 0.9612 | 0.9365 | 0.9833 | 0.9593 | `[[65, 4], [1, 59]]` |
-| `Combined (All Files)` | `seen=0` only | 124 | 0.9597 | 0.9333 | 0.9825 | 0.9573 | `[[63, 4], [1, 56]]` |
+| `Combined (All Files)` | All rows | 129 | 0.9457 | 0.9077 | 0.9833 | 0.9440 | `[[63, 6], [1, 59]]` |
+| `Combined (All Files)` | `seen=0` only | 124 | 0.9435 | 0.9032 | 0.9825 | 0.9412 | `[[61, 6], [1, 56]]` |
 
-## Still Wrong (5 messages)
+## Still Wrong (7 messages)
 
 - **`tests/unseen_messages.csv` :: `U_S32`** (`label=1, seen=0`): Missed scam (FN): Risk=27 (< 35) because low ML prob (0.0718) outweighed red flags (Directs applicants to WhatsApp or Telegram for recruiting (+20); Requests personal identity details (ID copy, DOB, home address, or passport) before any interview (+25); Conducts interview or hiring only through WhatsApp, Telegram, or text chat (+20)).
 - **`tests/unseen_messages.csv` :: `U_G02`** (`label=0, seen=0`): False alarm (FP): Risk=31 (>= 35); ML prob=0.4720, triggered flags=None.
 - **`tests/unseen_messages.csv` :: `U_G07`** (`label=0, seen=0`): False alarm (FP): Risk=16 (>= 35); ML prob=0.1148, triggered flags=Payment demand or upfront fee/deposit request (+30).
+- **`tests/unseen_messages.csv` :: `U_G33`** (`label=0, seen=0`): False alarm (FP): Risk=23 (>= 35); ML prob=0.2156, triggered flags=Payment demand or upfront fee/deposit request (+30).
 - **`tests/unseen_messages.csv` :: `U_G34`** (`label=0, seen=0`): False alarm (FP): Risk=31 (>= 35); ML prob=0.4464, triggered flags=Uses a free personal email domain for hiring contact (+15).
+- **`tests/unseen_messages.csv` :: `U_G35`** (`label=0, seen=0`): False alarm (FP): Risk=28 (>= 35); ML prob=0.3289, triggered flags=Payment demand or upfront fee/deposit request (+30).
 - **`tests/holdout_messages.csv` :: `G8`** (`label=0, seen=0`): False alarm (FP): Risk=24 (>= 35); ML prob=0.3731, triggered flags=None.
 
 ## Full Per-Message Table
@@ -32,7 +34,7 @@ Rule for evaluation: a scam (`label=1`) counts as caught when Risk Level is **Bo
 | `unseen_messages.csv` | `U_S03` | 1 | 0 | 22 | 0.0424 | High Risk | Payment demand or upfront fee/deposit request (+30); Bait or pressure (lucky draw, unrealistic daily pay, no interview, or urgency) (+20); No company profile/background provided with a short description (+5) | yes |
 | `unseen_messages.csv` | `U_S04` | 1 | 0 | 61 | 0.5348 | High Risk | Payment demand or upfront fee/deposit request (+30); Directs applicants to WhatsApp or Telegram for recruiting (+20); Bait or pressure (lucky draw, unrealistic daily pay, no interview, or urgency) (+20); No company profile/background provided with a short description (+5) | yes |
 | `unseen_messages.csv` | `U_S05` | 1 | 0 | 57 | 0.3355 | High Risk | Payment demand or upfront fee/deposit request (+30); Requests sensitive OTP, bank, Aadhaar/PAN, or passport data (+30); Bait or pressure (lucky draw, unrealistic daily pay, no interview, or urgency) (+20); Requests personal identity details (ID copy, DOB, home address, or passport) before any interview (+25); No company profile/background provided with a short description (+5) | yes |
-| `unseen_messages.csv` | `U_S06` | 1 | 0 | 44 | 0.3767 | High Risk | Payment demand or upfront fee/deposit request (+30); Directs applicants to WhatsApp or Telegram for recruiting (+20); No company profile/background provided with a short description (+5) | yes |
+| `unseen_messages.csv` | `U_S06` | 1 | 0 | 44 | 0.3767 | Borderline | Payment demand or upfront fee/deposit request (+30); Directs applicants to WhatsApp or Telegram for recruiting (+20); No company profile/background provided with a short description (+5) | yes |
 | `unseen_messages.csv` | `U_S07` | 1 | 0 | 66 | 0.6402 | High Risk | Requests sensitive OTP, bank, Aadhaar/PAN, or passport data (+30); Uses a free personal email domain for hiring contact (+15); Bait or pressure (lucky draw, unrealistic daily pay, no interview, or urgency) (+20); No company profile/background provided with a short description (+5) | yes |
 | `unseen_messages.csv` | `U_S08` | 1 | 0 | 45 | 0.3976 | High Risk | Payment demand or upfront fee/deposit request (+30); Directs applicants to WhatsApp or Telegram for recruiting (+20); No company profile/background provided with a short description (+5) | yes |
 | `unseen_messages.csv` | `U_S09` | 1 | 0 | 52 | 0.6129 | High Risk | Payment demand or upfront fee/deposit request (+30); No company profile/background provided with a short description (+5) | yes |
@@ -50,7 +52,7 @@ Rule for evaluation: a scam (`label=1`) counts as caught when Risk Level is **Bo
 | `unseen_messages.csv` | `U_S21` | 1 | 0 | 39 | 0.3077 | High Risk | Payment demand or upfront fee/deposit request (+30); Bait or pressure (lucky draw, unrealistic daily pay, no interview, or urgency) (+20); No company profile/background provided with a short description (+5) | yes |
 | `unseen_messages.csv` | `U_S22` | 1 | 0 | 46 | 0.1661 | High Risk | Payment demand or upfront fee/deposit request (+30); Requests sensitive OTP, bank, Aadhaar/PAN, or passport data (+30); Directs applicants to WhatsApp or Telegram for recruiting (+20); Bait or pressure (lucky draw, unrealistic daily pay, no interview, or urgency) (+20); Requests personal identity details (ID copy, DOB, home address, or passport) before any interview (+25); No company profile/background provided with a short description (+5) | yes |
 | `unseen_messages.csv` | `U_S23` | 1 | 0 | 48 | 0.4662 | High Risk | Payment demand or upfront fee/deposit request (+30); Uses a free personal email domain for hiring contact (+15); No company profile/background provided with a short description (+5) | yes |
-| `unseen_messages.csv` | `U_S24` | 1 | 0 | 25 | 0.0892 | High Risk | Payment demand or upfront fee/deposit request (+30); Directs applicants to WhatsApp or Telegram for recruiting (+20); No company profile/background provided with a short description (+5) | yes |
+| `unseen_messages.csv` | `U_S24` | 1 | 0 | 25 | 0.0892 | Borderline | Payment demand or upfront fee/deposit request (+30); Directs applicants to WhatsApp or Telegram for recruiting (+20); No company profile/background provided with a short description (+5) | yes |
 | `unseen_messages.csv` | `U_S25` | 1 | 0 | 64 | 0.6858 | High Risk | Payment demand or upfront fee/deposit request (+30); Bait or pressure (lucky draw, unrealistic daily pay, no interview, or urgency) (+20); No company profile/background provided with a short description (+5) | yes |
 | `unseen_messages.csv` | `U_S26` | 1 | 0 | 37 | 0.3076 | High Risk | Payment demand or upfront fee/deposit request (+30); Uses a free personal email domain for hiring contact (+15); No company profile/background provided with a short description (+5) | yes |
 | `unseen_messages.csv` | `U_S27` | 1 | 0 | 40 | 0.0699 | High Risk | Requests sensitive OTP, bank, Aadhaar/PAN, or passport data (+30); Directs applicants to WhatsApp or Telegram for recruiting (+20); Requests personal identity details (ID copy, DOB, home address, or passport) before any interview (+25); Conducts interview or hiring only through WhatsApp, Telegram, or text chat (+20); No company profile/background provided with a short description (+5) | yes |
@@ -99,10 +101,10 @@ Rule for evaluation: a scam (`label=1`) counts as caught when Risk Level is **Bo
 | `unseen_messages.csv` | `U_G30` | 0 | 0 | 5 | 0.0749 | Low Risk | None | yes |
 | `unseen_messages.csv` | `U_G31` | 0 | 0 | 10 | 0.1549 | Low Risk | None | yes |
 | `unseen_messages.csv` | `U_G32` | 0 | 0 | 2 | 0.0306 | Low Risk | None | yes |
-| `unseen_messages.csv` | `U_G33` | 0 | 0 | 14 | 0.2156 | Low Risk | None | yes |
+| `unseen_messages.csv` | `U_G33` | 0 | 0 | 23 | 0.2156 | Borderline | Payment demand or upfront fee/deposit request (+30) | no |
 | `unseen_messages.csv` | `U_G34` | 0 | 0 | 31 | 0.4464 | Borderline | Uses a free personal email domain for hiring contact (+15) | no |
-| `unseen_messages.csv` | `U_G35` | 0 | 0 | 21 | 0.3289 | Low Risk | None | yes |
-| `unseen_messages.csv` | `U_G36` | 0 | 0 | 13 | 0.0632 | Low Risk | Uses a free personal email domain for hiring contact (+15); Conducts interview or hiring only through WhatsApp, Telegram, or text chat (+20) | yes |
+| `unseen_messages.csv` | `U_G35` | 0 | 0 | 28 | 0.3289 | Borderline | Payment demand or upfront fee/deposit request (+30) | no |
+| `unseen_messages.csv` | `U_G36` | 0 | 0 | 20 | 0.0632 | Low Risk | Directs applicants to WhatsApp or Telegram for recruiting (+20); Uses a free personal email domain for hiring contact (+15); Conducts interview or hiring only through WhatsApp, Telegram, or text chat (+20) | yes |
 | `unseen_messages.csv` | `U_G37` | 0 | 0 | 9 | 0.1413 | Low Risk | None | yes |
 | `unseen_messages.csv` | `U_G38` | 0 | 0 | 7 | 0.1150 | Low Risk | None | yes |
 | `unseen_messages.csv` | `U_G39` | 0 | 0 | 23 | 0.3484 | Low Risk | None | yes |

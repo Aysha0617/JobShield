@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import html
 import io
+import platform
 import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
+import nltk
+import numpy as np
 import pandas as pd
+import sklearn
 import streamlit as st
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
@@ -17,11 +22,13 @@ from sklearn.metrics import accuracy_score, confusion_matrix
 from src.predict import (
     CACHE_VERSION,
     METRICS_PATH,
+    PIPELINE_PATH,
     PredictionResult,
+    get_decision_threshold,
     load_metrics,
     predict_offer,
 )
-from src.preprocess import ensure_nltk_resources
+from src.preprocess import ensure_nltk_resources, get_nltk_diagnostics
 
 st.set_page_config(
     page_title="JobShield - Fake Job & Internship Offer Detector",
@@ -649,6 +656,46 @@ def _render_action_box(result: PredictionResult) -> None:
         )
 
 
+def _get_git_commit() -> str:
+    """Return short git commit hash when running in a git checkout, else 'unavailable'."""
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        commit = (proc.stdout or "").strip()
+        return commit if proc.returncode == 0 and commit else "unavailable"
+    except Exception:
+        return "unavailable"
+
+
+def get_runtime_diagnostics() -> dict[str, Any]:
+    """Collect environment, model, threshold, and NLTK loader diagnostics."""
+    nltk_status = get_nltk_diagnostics()
+    model_exists = PIPELINE_PATH.exists()
+    model_size_bytes = PIPELINE_PATH.stat().st_size if model_exists else 0
+    return {
+        "git_commit": _get_git_commit(),
+        "cache_version": CACHE_VERSION,
+        "python_version": platform.python_version(),
+        "sklearn_version": sklearn.__version__,
+        "numpy_version": np.__version__,
+        "pandas_version": pd.__version__,
+        "nltk_version": nltk.__version__,
+        "streamlit_version": st.__version__,
+        "model_file": PIPELINE_PATH.name,
+        "model_size_kb": round(model_size_bytes / 1024.0, 1),
+        "decision_threshold": get_decision_threshold(),
+        "nltk_stopwords": nltk_status["stopwords"],
+        "nltk_wordnet": nltk_status["wordnet"],
+        "nltk_punkt": nltk_status["punkt"],
+        "nltk_any_fallback": nltk_status["any_fallback"],
+    }
+
+
 def _render_sidebar(metrics: dict[str, Any] | None) -> None:
     with st.sidebar:
         st.header("🛡️ JobShield")
@@ -675,6 +722,32 @@ def _render_sidebar(metrics: dict[str, Any] | None) -> None:
             "Safety reminder: Legitimate companies never charge UPI registration fees, "
             "training kit deposits, or request OTPs to hire."
         )
+
+        with st.expander("Diagnostics"):
+            diag = get_runtime_diagnostics()
+            if diag["nltk_any_fallback"]:
+                fallback_parts = [
+                    name
+                    for name in ("stopwords", "wordnet", "punkt")
+                    if diag[f"nltk_{name}"] == "fallback"
+                ]
+                st.warning(
+                    f"NLTK fallback active for: {', '.join(fallback_parts)}. "
+                    "Predictions may differ slightly from full NLTK resources."
+                )
+            st.caption(
+                f"**Git / Cache:** `{diag['git_commit']}` / `{diag['cache_version']}`\n\n"
+                f"**Python:** `{diag['python_version']}`\n\n"
+                f"**scikit-learn:** `{diag['sklearn_version']}`\n\n"
+                f"**numpy:** `{diag['numpy_version']}`\n\n"
+                f"**pandas:** `{diag['pandas_version']}`\n\n"
+                f"**nltk:** `{diag['nltk_version']}`\n\n"
+                f"**streamlit:** `{diag['streamlit_version']}`\n\n"
+                f"**Model:** `{diag['model_file']}` (`{diag['model_size_kb']} KB`)\n\n"
+                f"**Threshold:** `{diag['decision_threshold']:.2f}`\n\n"
+                f"**NLTK stopwords / wordnet / punkt:** "
+                f"`{diag['nltk_stopwords']}` / `{diag['nltk_wordnet']}` / `{diag['nltk_punkt']}`"
+            )
 
 
 def _render_analyzer_tab() -> None:

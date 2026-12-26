@@ -14,11 +14,11 @@ import pandas as pd
 from sklearn.pipeline import Pipeline
 
 from src.concepts import (
+    classify_payment_demand,
     compute_trust_signals,
     detect_bait_and_pressure,
     detect_chat_only_interview,
     detect_identity_before_interview,
-    detect_payment_demand,
     detect_sensitive_data_request,
     detect_shortened_link,
     detect_unsolicited_outreach,
@@ -120,7 +120,7 @@ def evaluate_red_flags(
     sentences = split_sentences(raw_text)
     details: list[tuple[str, int]] = []
 
-    if detect_payment_demand(sentences):
+    if classify_payment_demand(sentences) != "none":
         details.append(("Payment demand or upfront fee/deposit request", 30))
     if detect_sensitive_data_request(sentences, raw_text):
         details.append(("Requests sensitive OTP, bank, Aadhaar/PAN, or passport data", 30))
@@ -214,13 +214,17 @@ def classify_risk_level(
     score: float,
     *,
     has_payment_or_sensitive: bool = False,
+    has_weak_payment: bool = False,
+    has_trust_signal: bool = False,
     is_fake: bool = False,
 ) -> str:
     """Map risk score + severity/ML signals to Low Risk, Borderline, or High Risk."""
     normalized = score * 100.0 if isinstance(score, float) and 0.0 < score <= 1.0 else float(score)
     if has_payment_or_sensitive or normalized >= 50.0:
         return "High Risk"
-    if normalized >= 35.0 or is_fake:
+    if has_weak_payment and has_trust_signal:
+        return "Borderline"
+    if has_weak_payment or normalized >= 35.0 or is_fake:
         return "Borderline"
     return "Low Risk"
 
@@ -362,14 +366,16 @@ def predict_offer(
     )
     trust_signals, _ = compute_trust_signals(combined_raw)
     sentences = split_sentences(combined_raw)
-    has_payment_or_sensitive = detect_payment_demand(sentences) or detect_sensitive_data_request(
-        sentences, combined_raw
-    )
+    payment_strength = classify_payment_demand(sentences)
+    sensitive_requested = detect_sensitive_data_request(sentences, combined_raw)
+    has_strong_payment_or_sensitive = (payment_strength == "strong") or sensitive_requested
     red_flags = [message for message, _ in red_flag_details]
     risk_score = compute_risk_score(fake_prob, red_flag_score)
     risk_level = classify_risk_level(
         risk_score,
-        has_payment_or_sensitive=has_payment_or_sensitive,
+        has_payment_or_sensitive=has_strong_payment_or_sensitive,
+        has_weak_payment=(payment_strength == "weak"),
+        has_trust_signal=bool(trust_signals),
         is_fake=is_fake,
     )
 

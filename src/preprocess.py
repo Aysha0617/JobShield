@@ -95,6 +95,12 @@ _BUILTIN_STOPWORDS: frozenset[str] = frozenset(
         "very", "was", "wasn", "we", "were", "weren", "what", "when", "where", "which",
         "while", "who", "whom", "why", "will", "with", "won", "wouldn", "y", "you",
         "your", "yours", "yourself", "yourselves",
+        "aren't", "couldn't", "didn't", "doesn't", "don't", "hadn't", "hasn't",
+        "haven't", "he'd", "he'll", "he's", "i'd", "i'll", "i'm", "i've", "isn't",
+        "it'd", "it'll", "it's", "mightn't", "mustn't", "needn't", "shan't", "she'd",
+        "she'll", "she's", "should've", "shouldn't", "that'll", "they'd", "they'll",
+        "they're", "they've", "wasn't", "we'd", "we'll", "we're", "we've", "weren't",
+        "won't", "wouldn't", "you'd", "you'll", "you're", "you've",
     }
 )
 
@@ -138,13 +144,31 @@ _URGENCY_RE = re.compile(
 )
 
 _NLTK_READY = False
+_NLTK_STATUS: dict[str, str] = {
+    "stopwords": "unknown",
+    "wordnet": "unknown",
+    "punkt": "unknown",
+}
 
 
-class _IdentityLemmatizer:
-    """Fallback lemmatizer returning the token unchanged if WordNet is unavailable."""
+class _FallbackLemmatizer:
+    """Fallback noun lemmatizer approximating WordNet plural stripping if corpora fail."""
 
     def lemmatize(self, word: str) -> str:
+        if len(word) <= 3:
+            return word
+        if word.endswith("ies") and len(word) > 4:
+            return word[:-3] + "y"
+        if word.endswith("sses") and len(word) > 5:
+            return word[:-2]
+        if word.endswith(("xes", "ches", "shes", "zes")) and len(word) > 4:
+            return word[:-2]
+        if word.endswith("s") and not word.endswith(("ss", "us", "is")):
+            return word[:-1]
         return word
+
+
+_IdentityLemmatizer = _FallbackLemmatizer
 
 
 def _is_dir_writable(path: Path) -> bool:
@@ -198,8 +222,8 @@ def _nltk_resource_exists(resource_path: str) -> bool:
     return False
 
 
-def ensure_nltk_resources() -> None:
-    """Download required NLTK corpora and tokenizers into a writable directory."""
+def ensure_nltk_resources(max_retries: int = 3) -> None:
+    """Download required NLTK corpora and tokenizers into a writable directory (with retries)."""
     global _NLTK_READY
     if _NLTK_READY:
         return
@@ -210,15 +234,18 @@ def ensure_nltk_resources() -> None:
     for resource_path, package_name in _NLTK_RESOURCES:
         if _nltk_resource_exists(resource_path):
             continue
-        try:
-            nltk.download(
-                package_name,
-                download_dir=str(download_dir),
-                quiet=True,
-                raise_on_error=False,
-            )
-        except Exception:
-            pass
+        for _ in range(max(1, max_retries)):
+            try:
+                nltk.download(
+                    package_name,
+                    download_dir=str(download_dir),
+                    quiet=True,
+                    raise_on_error=False,
+                )
+            except Exception:
+                pass
+            if _nltk_resource_exists(resource_path):
+                break
         if not _nltk_resource_exists(resource_path):
             all_present = False
 
@@ -235,30 +262,51 @@ def _get_stop_words() -> frozenset[str]:
     """Load English stopwords, falling back to a built-in list if unavailable."""
     ensure_nltk_resources()
     try:
-        return frozenset(stopwords.words("english")) - _PRESERVED_TOKENS
+        words = frozenset(stopwords.words("english")) - _PRESERVED_TOKENS
+        _NLTK_STATUS["stopwords"] = "loaded"
+        return words
     except (LookupError, OSError):
+        _NLTK_STATUS["stopwords"] = "fallback"
         return _BUILTIN_STOPWORDS - _PRESERVED_TOKENS
 
 
 @lru_cache(maxsize=1)
-def _get_lemmatizer() -> WordNetLemmatizer | _IdentityLemmatizer:
+def _get_lemmatizer() -> WordNetLemmatizer | _FallbackLemmatizer:
     """Load WordNetLemmatizer, falling back safely if WordNet corpus is unavailable."""
     ensure_nltk_resources()
     try:
         lemmatizer = WordNetLemmatizer()
         lemmatizer.lemmatize("testing")
+        _NLTK_STATUS["wordnet"] = "loaded"
         return lemmatizer
     except (LookupError, OSError):
-        return _IdentityLemmatizer()
+        _NLTK_STATUS["wordnet"] = "fallback"
+        return _FallbackLemmatizer()
 
 
 def _tokenize_words(text: str) -> list[str]:
     """Tokenize normalized text using NLTK punkt, falling back to whitespace split."""
     ensure_nltk_resources()
     try:
-        return word_tokenize(text)
+        tokens = word_tokenize(text)
+        _NLTK_STATUS["punkt"] = "loaded"
+        return tokens
     except (LookupError, OSError):
+        _NLTK_STATUS["punkt"] = "fallback"
         return text.split()
+
+
+def get_nltk_diagnostics() -> dict[str, object]:
+    """Return status ('loaded' vs 'fallback') for stopwords, wordnet, and punkt."""
+    _get_stop_words()
+    _get_lemmatizer()
+    _tokenize_words("test sample")
+    return {
+        "stopwords": _NLTK_STATUS["stopwords"],
+        "wordnet": _NLTK_STATUS["wordnet"],
+        "punkt": _NLTK_STATUS["punkt"],
+        "any_fallback": any(val == "fallback" for val in _NLTK_STATUS.values()),
+    }
 
 
 def _safe_str(value: object) -> str:
