@@ -316,6 +316,42 @@ class TestPredictionAndArtifacts(unittest.TestCase):
         self.assertFalse(genuine_res.is_fake)
         self.assertEqual(genuine_res.red_flags, [])
 
+    def test_context_aware_rules_avoid_false_alarms_and_catch_real_scams(self) -> None:
+        # 1. Joining docs + "do not send bank details now" should not trigger identity or bank flags
+        joining_msg = (
+            "Congratulations! You are selected for Software Trainee at Acme Systems. "
+            "On the joining date please bring your ID proof, address proof and date of birth certificate. "
+            "Bank details will be collected at the office on day one, so please do not send them now."
+        )
+        flags_joining, _ = evaluate_red_flags(joining_msg, description=joining_msg, company_profile="Acme")
+        self.assertEqual(flags_joining, [])
+
+        # 2. WhatsApp used only to share office location pin / Google Meet schedule should not trigger WhatsApp flag
+        loc_msg = (
+            "Your technical interview at Acme Labs is scheduled on Monday at 10 AM at our office. "
+            "We will share the office location pin on WhatsApp. Please confirm via careers@acmelabs.in."
+        )
+        flags_loc, _ = evaluate_red_flags(loc_msg, description=loc_msg, company_profile="Acme")
+        self.assertEqual(flags_loc, [])
+
+        # 3. Negated fees & college hostel refundable deposit should not trigger upfront fee flag
+        negated_fee_msg = (
+            "Campus placement internship with stipend Rs 10,000 per month. Registration is free and "
+            "there is no fee of any kind; fee illa. Outstation students needing hostel pay a refundable "
+            "deposit of Rs 2,000 to the college hostel office, not to the company."
+        )
+        flags_fee, _ = evaluate_red_flags(negated_fee_msg, description=negated_fee_msg, company_profile="Acme")
+        self.assertEqual(flags_fee, [])
+
+        # 4. Real scams with Tanglish/company fee/WhatsApp interview/pre-interview identity must still trigger
+        scam_wa_fee = (
+            "Select aagiteenga! Pay Rs 999 registration fee via GPay and join Telegram group t.me/fakejobs. "
+            "Send Aadhaar card, PAN card, and copy of your ID before the interview on WhatsApp text only."
+        )
+        flags_scam, score_scam = evaluate_red_flags(scam_wa_fee, description=scam_wa_fee, company_profile="Fake")
+        self.assertGreaterEqual(len(flags_scam), 4)
+        self.assertEqual(score_scam, 100)
+
 
 if __name__ == "__main__":
     unittest.main()

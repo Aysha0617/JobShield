@@ -51,7 +51,9 @@ Save UI screenshots in `docs/screenshots/` to display them here:
 | **Task 2 — Subset: Original Postings** | Original Test (`3,089` rows) | `0.37` | 0.9874 | 0.8594 | 0.8397 | 0.8494 | 0.9892 |
 | **Task 2 — Subset: Indian Samples** | Indian Test (`60` rows) | `0.37` | 1.0000 | 1.0000 | 1.0000 | 1.0000 | 1.0000 |
 
-See [docs/results_dedup_cv.md](docs/results_dedup_cv.md) and [notebooks/eda.ipynb](notebooks/eda.ipynb) for detailed charts, confusion matrices, and ROC curves.
+See [docs/results_dedup_cv.md](docs/results_dedup_cv.md), [docs/error_analysis.md](docs/error_analysis.md), and [notebooks/eda.ipynb](notebooks/eda.ipynb) for detailed charts, holdout error analysis, confusion matrices, and ROC curves.
+
+*(Note: In Step 4, retraining on the expanded 600-row Indian dataset with `char_wb` n-grams achieved `1.0000` F1 on holdout `Risk >= 35`, but lowered Original Test Recall from `0.8397` to `0.8244`–`0.8321` at `Precision >= 85%`. Per our strict acceptance rule, the saved production model was kept at `Calibrated LinearSVC (Word + Structured)`, `t = 0.37`, paired with the context-aware red-flag rules.)*
 
 ---
 
@@ -63,11 +65,12 @@ jobshield/
 │   └── config.toml                # Dark navy & teal Streamlit theme + server config
 ├── data/
 │   ├── raw/
-│   │   ├── indian_scams.csv       # 300 self-created Indian scam & genuine samples
+│   ├── indian_scams.csv       # 600 self-created Indian scam & genuine samples (40%+ Tamil/Tanglish)
 │   │   └── fake_job_postings.csv.xlsx  # (Local only, excluded by .gitignore)
 │   └── processed/                 # (Local only, excluded by .gitignore)
 ├── docs/
 │   ├── screenshots/               # App screenshot placeholders
+│   ├── error_analysis.md          # Baseline & after holdout error analysis + Risk Score bands
 │   └── results_dedup_cv.md        # Before vs. after deduplication & CV report
 ├── models/
 │   ├── jobshield_pipeline.joblib  # Saved ColumnTransformer + Calibrated LinearSVC pipeline
@@ -81,6 +84,7 @@ jobshield/
 │   ├── train.py                   # Deduplication, dataset merge, 5-fold CV threshold tuning, training
 │   └── predict.py                 # Inference, weighted red flags, 0-100 Risk Score, top ML terms
 ├── tests/
+│   ├── holdout_messages.csv       # Evaluation-only holdout messages (never used for training/tuning/rules)
 │   └── test_jobshield.py          # Automated unittest suite
 ├── app.py                         # Streamlit web application
 ├── requirements.txt               # Pinned Python dependencies
@@ -120,13 +124,13 @@ python -m src.train
 python -m unittest discover -s tests -v
 ```
 
-*(Retraining requires the full `data/raw/` dataset files locally; inference in `app.py` reads only from `models/`.)*
+*(Retraining requires the full `data/raw/` dataset files locally; inference in `app.py` reads only from `models/`. `tests/holdout_messages.csv` is strictly for evaluation and is never used in training, threshold tuning, or rule design.)*
 
 ---
 
 ## Limitations
 
-- **Self-Created Indian Samples:** `data/raw/indian_scams.csv` contains 300 **self-created** synthetic samples (`150` fake + `150` genuine) designed around common Indian scam patterns (WhatsApp/Telegram recruiting, UPI fees, typing jobs, fake offer letters, Tamil/Tanglish messages). Because synthetic templates are cleaner and more uniform than wild messages, the `1.0000` test score on that 60-row split will not fully generalize to every unseen real-world scam.
+- **Self-Created Indian Samples:** `data/raw/indian_scams.csv` contains 600 **self-created** synthetic samples (`300` fake + `300` genuine, 40%+ Tamil/Tanglish) designed around common Indian scam patterns (WhatsApp/Telegram recruiting, UPI fees, typing jobs, fake offer letters, identity theft, Tamil/Tanglish messages) and tricky genuine offers. Because synthetic templates are cleaner and more uniform than wild messages, the `1.0000` test score on that subset will not fully generalize to every unseen real-world scam.
 - **Heuristic Red-Flag Weights:** The `0–100` Risk Score blends ML probability (`65%`) with manually assigned rule weights (`35%`) for patterns like upfront fees, OTP/bank requests, WhatsApp/Telegram contacts, free email domains, guaranteed jobs, unrealistic payouts, and shortened links. Novel scam phrasing outside these rules relies primarily on the ML classifier.
 - **English-Heavy Training Data:** Over 98% of the `15,742` training rows come from the original English-language dataset, with relatively few Tamil/Tanglish or other regional Indian-language samples. Non-English or heavily mixed-script messages may receive lower ML confidence and depend more heavily on the rule-based red flags.
 - **Decision-Support Tool Only:** JobShield assists students in spotting suspicious patterns and does not replace verifying an offer directly through an employer's official domain, careers portal, or placement cell.

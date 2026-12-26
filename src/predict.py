@@ -1,4 +1,4 @@
-"""Prediction, weighted red-flag scoring, and explainability helpers for JobShield."""
+"""Prediction, context-aware weighted red-flag scoring, and explainability helpers."""
 
 from __future__ import annotations
 
@@ -37,97 +37,118 @@ PIPELINE_PATH = _resolve_model_file("jobshield_pipeline.joblib")
 METRICS_PATH = _resolve_model_file("metrics.json")
 
 _SHORT_DESCRIPTION_LENGTH = 200
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 
-# (message, weight, compiled pattern)
-_WEIGHTED_RED_FLAG_PATTERNS: tuple[tuple[str, int, re.Pattern[str]], ...] = (
-    (
-        "Mentions upfront registration, training, or security fee/deposit",
-        30,
-        re.compile(
-            r"\b(registration fee|registration charge|training fee|kit fee|"
-            r"security deposit|pay to apply|processing fee|documentation fee|"
-            r"portal fee|onboarding fee|refundable deposit|joining fee|"
-            r"software login fee|agreement charge|munpanam)\b",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "Requests OTP, sensitive identity, or bank/card details upfront",
-        30,
-        re.compile(
-            r"\b(aadhaar|aadhar|pan card|bank account|bank passbook|ifsc|"
-            r"credit card|debit card|ssn|social security|otp|pin number)\b",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "Directs applicants to WhatsApp or Telegram for recruiting",
-        20,
-        re.compile(r"\b(whatsapp|telegram)\b", re.IGNORECASE),
-    ),
-    (
-        "Uses a free personal email domain for hiring contact",
-        15,
-        re.compile(
-            r"@(gmail|yahoo|hotmail|outlook|rediffmail|protonmail)\.com\b",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "Promises a guaranteed job, no interview, or instant offer",
-        20,
-        re.compile(
-            r"\b(guaranteed job|no interview|direct selection|instant selection|"
-            r"instant offer|offer letter today|offer letter within|"
-            r"immediate joining|direct joining)\b",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "Promises unrealistic salary or unusually easy daily payouts",
-        20,
-        re.compile(
-            r"\b(earn daily|daily payout|daily payment|weekly payout|"
-            r"daily income|easy money|make money fast|unlimited income|"
-            r"zero experience required)\b|"
-            r"(?:rs\.?|inr|₹)\s*[1-9]\d{3,}\s*(?:per day|daily|/day)\b",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "Contains shortened or obfuscated tracking links",
-        15,
-        re.compile(
-            r"\b(?:https?://)?(?:bit\.ly|tinyurl\.com|t\.co|goo\.gl|"
-            r"rb\.gy|cutt\.ly|shorturl\.at|is\.gd|ow\.ly)/\S+",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "Requests personal identity details (ID copy, DOB, home address, or passport) before any interview",
-        25,
-        re.compile(
-            r"\b(?:"
-            r"copy of (?:your )?(?:id|identity|passport|license|aadhaar|pan)"
-            r"|id copy|passport(?: copy| scan)?|date of birth|home address"
-            r"|full name(?:,| and) (?:home )?address"
-            r"|(?:send|share|submit|provide)\b[^.\n]{0,60}\b(?:date of birth|home address|passport|copy of (?:your )?id)\b"
-            r")\b",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "Conducts interview or hiring only through WhatsApp, Telegram, or text chat",
-        20,
-        re.compile(
-            r"\b(?:"
-            r"(?:interview|hiring|screening|selection)\b[^.\n]{0,50}\b(?:whatsapp|telegram|text(?:\s+chat)?\s+only|chat\s+only)\b"
-            r"|(?:whatsapp|telegram)\s+(?:text|chat)?\s*only"
-            r"|(?:text|chat)[- ]only\s+(?:interview|hiring|screening)"
-            r")\b",
-            re.IGNORECASE,
-        ),
-    ),
+_FEE_PATTERN = re.compile(
+    r"\b(?:"
+    r"registration fee|registration charge|training fee|kit fee|"
+    r"security deposit|caution deposit|pay to apply|processing fee|"
+    r"documentation fee|portal fee|onboarding fee|refundable deposit|"
+    r"joining fee|software login fee|agreement charge|starter fee|munpanam|"
+    r"(?:pay|deposit|send|transfer)\s+(?:rs\.?|inr|₹)\s*\d[\d,]*|"
+    r"(?:rs\.?|inr|₹)\s*\d[\d,]*\s*(?:deposit|fee|charge|kattunga|kattanum|panna|pannunga)"
+    r")\b",
+    re.IGNORECASE,
+)
+_FEE_NEGATION_RE = re.compile(
+    r"\b(?:"
+    r"no fee|no fees|zero fee|zero fees|without any fee|there is no fee|"
+    r"no fee is charged|no registration|registration (?:is )?(?:completely )?free|"
+    r"fee edhuvum illa|edhuvum fee illa|fee illa|kattanam edhuvum illa|"
+    r"do not pay|don't pay|do not need to pay|never charge|not charge|"
+    r"pay panna vendaam|free of cost|completely free"
+    r")\b",
+    re.IGNORECASE,
+)
+_COLLEGE_HOSTEL_DEPOSIT_RE = re.compile(
+    r"\bhostel\b[^.\n]{0,80}\b(?:college|not to the company|company-ku illa)\b|"
+    r"\b(?:college hostel|hostel office)\b",
+    re.IGNORECASE,
+)
+
+_SENSITIVE_BANK_OTP_RE = re.compile(
+    r"\b(aadhaar|aadhar|pan card|bank account|bank details|bank passbook|ifsc|"
+    r"credit card|debit card|ssn|social security|otp|pin number)\b",
+    re.IGNORECASE,
+)
+_DEFERRED_ONBOARDING_RE = re.compile(
+    r"\b(?:do not send|don't send|not send|on joining|joining day|joining-appo|"
+    r"first day|after joining|ippo anuppa vendaam|anuppa vendaam)\b",
+    re.IGNORECASE,
+)
+
+_WHATSAPP_TELEGRAM_RE = re.compile(
+    r"(?:\b(whatsapp|telegram)\b|\bt\.me/\S+)",
+    re.IGNORECASE,
+)
+_OFFICIAL_INTERVIEW_RE = re.compile(
+    r"\b(?:office|office-la|in-person|google meet|zoom|video interview|technical interview|at our office)\b",
+    re.IGNORECASE,
+)
+_LOGISTICS_ONLY_RE = re.compile(
+    r"\b(?:location|pin|directions|address|schedule|reminder|details)\b",
+    re.IGNORECASE,
+)
+_CHAT_SCAM_ACTION_RE = re.compile(
+    r"\b(?:only on whatsapp|whatsapp only|whatsapp text only|whatsapp-la mattum|"
+    r"telegram chat|telegram group|join group|join our|channel|task|tasks|"
+    r"pay|fee|deposit|upi|gpay|phonepe|paytm|kattunga|kattanum|dm|direct selection|no interview)\b",
+    re.IGNORECASE,
+)
+
+_FREE_EMAIL_RE = re.compile(
+    r"@(gmail|yahoo|hotmail|outlook|rediffmail|protonmail)\.com\b",
+    re.IGNORECASE,
+)
+_GUARANTEED_OFFER_RE = re.compile(
+    r"\b(guaranteed job|no interview|interview illa|interview venam|"
+    r"direct selection|instant selection|instant offer|"
+    r"offer letter today|offer letter within|immediate joining|direct joining)\b",
+    re.IGNORECASE,
+)
+_UNREALISTIC_PAYOUT_RE = re.compile(
+    r"\b(earn daily|daily payout|daily payment|weekly payout|"
+    r"daily income|easy money|make money fast|unlimited income|"
+    r"zero experience required)\b|"
+    r"(?:earn|daily|dinamum)\b[^.\n]{0,30}\b(?:rs\.?|inr|₹)\s*[1-9]\d{2,}\b|"
+    r"(?:rs\.?|inr|₹)\s*[1-9]\d{2,}\s*(?:per day|daily|/day|per task|sambalam|varum)\b",
+    re.IGNORECASE,
+)
+_SHORT_LINK_RE = re.compile(
+    r"\b(?:https?://)?(?:bit\.ly|tinyurl\.com|t\.co|goo\.gl|"
+    r"rb\.gy|cutt\.ly|shorturl\.at|is\.gd|ow\.ly)/\S+",
+    re.IGNORECASE,
+)
+_IDENTITY_REQUEST_RE = re.compile(
+    r"\b(?:"
+    r"copy of (?:your )?(?:id|identity|passport|license|aadhaar|pan)"
+    r"|id copy|passport(?: copy| scan)?|date of birth|home address"
+    r"|full name(?:,| and) (?:home )?address"
+    r"|address proof|id proof"
+    r"|(?:send|share|submit|provide)\b[^.\n]{0,60}\b(?:date of birth|home address|passport|copy of (?:your )?id)\b"
+    r")\b",
+    re.IGNORECASE,
+)
+_IDENTITY_JOINING_SAFE_RE = re.compile(
+    r"\b(?:bring|kondu vaanga|on joining|joining day|joining appo|joining-appo|"
+    r"first day|after selection|at our office|report (?:at|by|with)|"
+    r"documents required on joining|do not send|don't send|not send|"
+    r"ippo anuppa vendaam|anuppa vendaam)\b",
+    re.IGNORECASE,
+)
+_IDENTITY_BEFORE_INTERVIEW_RE = re.compile(
+    r"\b(?:before (?:any |the )?interview|prior to (?:screening|interview)|"
+    r"for contract preparation|contract drafting)\b",
+    re.IGNORECASE,
+)
+_CHAT_ONLY_INTERVIEW_RE = re.compile(
+    r"\b(?:"
+    r"(?:interview|hiring|screening|selection)\b[^.\n]{0,50}\b(?:whatsapp|telegram|text(?:\s+chat)?\s+only|chat\s+only)\b"
+    r"|(?:whatsapp|telegram)\s+(?:text|chat)?\s*only"
+    r"|(?:whatsapp|telegram)-la\s+mattum"
+    r"|(?:text|chat)[- ]only\s+(?:interview|hiring|screening)"
+    r")\b",
+    re.IGNORECASE,
 )
 
 _UNSOLICITED_PROFILE_RE = re.compile(
@@ -194,6 +215,53 @@ def get_decision_threshold(pipeline_path: Path = PIPELINE_PATH) -> float:
     return 0.5
 
 
+def _split_sentences(text: str) -> list[str]:
+    return [part.strip() for part in _SENTENCE_SPLIT_RE.split(text) if part.strip()]
+
+
+def _has_fee_demand(sentences: list[str]) -> bool:
+    for sent in sentences:
+        if not _FEE_PATTERN.search(sent):
+            continue
+        if _FEE_NEGATION_RE.search(sent) or _COLLEGE_HOSTEL_DEPOSIT_RE.search(sent):
+            continue
+        return True
+    return False
+
+
+def _has_sensitive_bank_otp_demand(sentences: list[str]) -> bool:
+    for sent in sentences:
+        if not _SENSITIVE_BANK_OTP_RE.search(sent):
+            continue
+        if _DEFERRED_ONBOARDING_RE.search(sent):
+            continue
+        return True
+    return False
+
+
+def _has_whatsapp_telegram_recruiting(sentences: list[str], full_text: str) -> bool:
+    has_official_interview = bool(_OFFICIAL_INTERVIEW_RE.search(full_text))
+    for sent in sentences:
+        if not _WHATSAPP_TELEGRAM_RE.search(sent):
+            continue
+        if _CHAT_SCAM_ACTION_RE.search(sent):
+            return True
+        if has_official_interview and _LOGISTICS_ONLY_RE.search(sent):
+            continue
+        return True
+    return False
+
+
+def _has_identity_request_before_interview(sentences: list[str]) -> bool:
+    for sent in sentences:
+        if not _IDENTITY_REQUEST_RE.search(sent):
+            continue
+        if _IDENTITY_JOINING_SAFE_RE.search(sent) and not _IDENTITY_BEFORE_INTERVIEW_RE.search(sent):
+            continue
+        return True
+    return False
+
+
 def evaluate_red_flags(
     raw_text: str,
     *,
@@ -202,12 +270,38 @@ def evaluate_red_flags(
     has_questions: bool | None = None,
     company_profile: str = "",
 ) -> tuple[list[tuple[str, int]], int]:
-    """Identify weighted textual and metadata scam signals and compute 0-100 flag score."""
-    details: list[tuple[str, int]] = [
-        (message, weight)
-        for message, weight, pattern in _WEIGHTED_RED_FLAG_PATTERNS
-        if pattern.search(raw_text)
-    ]
+    """Identify context-aware weighted scam signals and compute 0-100 flag score."""
+    sentences = _split_sentences(raw_text)
+    details: list[tuple[str, int]] = []
+
+    if _has_fee_demand(sentences):
+        details.append(("Mentions upfront registration, training, or security fee/deposit", 30))
+    if _has_sensitive_bank_otp_demand(sentences):
+        details.append(("Requests OTP, sensitive identity, or bank/card details upfront", 30))
+    if _has_whatsapp_telegram_recruiting(sentences, raw_text):
+        details.append(("Directs applicants to WhatsApp or Telegram for recruiting", 20))
+    if _FREE_EMAIL_RE.search(raw_text):
+        details.append(("Uses a free personal email domain for hiring contact", 15))
+    if _GUARANTEED_OFFER_RE.search(raw_text):
+        details.append(("Promises a guaranteed job, no interview, or instant offer", 20))
+    if _UNREALISTIC_PAYOUT_RE.search(raw_text):
+        details.append(("Promises unrealistic salary or unusually easy daily payouts", 20))
+    if _SHORT_LINK_RE.search(raw_text):
+        details.append(("Contains shortened or obfuscated tracking links", 15))
+    if _has_identity_request_before_interview(sentences):
+        details.append(
+            (
+                "Requests personal identity details (ID copy, DOB, home address, or passport) before any interview",
+                25,
+            )
+        )
+    if _CHAT_ONLY_INTERVIEW_RE.search(raw_text):
+        details.append(
+            (
+                "Conducts interview or hiring only through WhatsApp, Telegram, or text chat",
+                20,
+            )
+        )
 
     if _UNSOLICITED_PROFILE_RE.search(raw_text) and (
         _HIGH_USD_SALARY_RE.search(raw_text)

@@ -78,7 +78,7 @@ def _build_feature_transformer(*, include_char_ngrams: bool = False) -> ColumnTr
                 TfidfVectorizer(
                     analyzer="char_wb",
                     ngram_range=(3, 4),
-                    max_features=20000,
+                    max_features=12000,
                     sublinear_tf=True,
                     min_df=5,
                 ),
@@ -109,6 +109,19 @@ def build_candidate_pipelines() -> dict[str, Pipeline]:
         "Calibrated LinearSVC (Word + Structured)": Pipeline(
             [
                 ("features", _build_feature_transformer(include_char_ngrams=False)),
+                (
+                    "clf",
+                    CalibratedClassifierCV(
+                        estimator=LinearSVC(class_weight="balanced", random_state=42),
+                        cv=3,
+                        method="sigmoid",
+                    ),
+                ),
+            ]
+        ),
+        "Calibrated LinearSVC (Word + Char_wb + Structured)": Pipeline(
+            [
+                ("features", _build_feature_transformer(include_char_ngrams=True)),
                 (
                     "clf",
                     CalibratedClassifierCV(
@@ -154,16 +167,23 @@ def tune_threshold_cv(
     oof_probs: np.ndarray,
     *,
     min_precision: float = 0.85,
+    precision_mask: np.ndarray | None = None,
 ) -> float:
     """Tune classification threshold on CV out-of-fold probabilities only."""
     best_recall_candidate: tuple[float, float, float] | None = None
     best_f1_fallback: tuple[float, float] | None = None
 
+    y_arr = y_true.to_numpy()
+    p_true = y_arr[precision_mask] if precision_mask is not None else y_arr
+    p_probs = oof_probs[precision_mask] if precision_mask is not None else oof_probs
+
     for threshold in np.arange(0.05, 0.96, 0.01):
         pred = (oof_probs >= threshold).astype(int)
-        precision = precision_score(y_true, pred, zero_division=0)
-        recall = recall_score(y_true, pred, zero_division=0)
-        f1 = f1_score(y_true, pred, zero_division=0)
+        recall = recall_score(y_arr, pred, zero_division=0)
+        f1 = f1_score(y_arr, pred, zero_division=0)
+
+        p_pred = (p_probs >= threshold).astype(int)
+        precision = precision_score(p_true, p_pred, zero_division=0)
 
         if best_f1_fallback is None or f1 > best_f1_fallback[1]:
             best_f1_fallback = (float(round(threshold, 2)), float(f1))
@@ -196,6 +216,7 @@ def run_cross_validation_with_tuning(
     *,
     n_splits: int = 5,
     min_precision: float = 0.85,
+    precision_mask: np.ndarray | None = None,
 ) -> tuple[float, dict[str, float]]:
     """Run StratifiedKFold CV, tune threshold on OOF predictions, and compute CV metrics."""
     cv = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=42)
@@ -210,7 +231,12 @@ def run_cross_validation_with_tuning(
             n_jobs=-1,
         )[:, 1]
 
-    threshold = tune_threshold_cv(y_train, oof_probs, min_precision=min_precision)
+    threshold = tune_threshold_cv(
+        y_train,
+        oof_probs,
+        min_precision=min_precision,
+        precision_mask=precision_mask,
+    )
 
     fold_accs: list[float] = []
     fold_precisions: list[float] = []
@@ -312,12 +338,13 @@ def _split_source_stratified(
     *,
     test_size: float = 0.2,
     random_state: int = 42,
-) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Series, pd.Series]:
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Series, pd.Series, pd.Series]:
     """Split each data source 80/20 stratified so source subsets stay comparable."""
     train_parts: list[pd.DataFrame] = []
     test_parts: list[pd.DataFrame] = []
     y_train_parts: list[pd.Series] = []
     y_test_parts: list[pd.Series] = []
+    train_source_parts: list[pd.Series] = []
     test_source_parts: list[pd.Series] = []
 
     for source_name, group in feature_df.groupby("source", sort=False):
@@ -330,6 +357,7 @@ def _split_source_stratified(
         test_parts.append(x_te)
         y_train_parts.append(y_tr)
         y_test_parts.append(y_te)
+        train_source_parts.append(pd.Series(source_name, index=x_tr.index))
         test_source_parts.append(pd.Series(source_name, index=x_te.index))
 
     return (
@@ -337,6 +365,7 @@ def _split_source_stratified(
         pd.concat(test_parts, axis=0),
         pd.concat(y_train_parts, axis=0),
         pd.concat(y_test_parts, axis=0),
+        pd.concat(train_source_parts, axis=0),
         pd.concat(test_source_parts, axis=0),
     )
 
@@ -395,9 +424,10 @@ def train_and_save(
     )
     print(f"Saved processed dataset ({len(processed_df)} rows) to {processed_data_path}")
 
-    x_train, x_test, y_train, y_test, test_sources = _split_source_stratified(
+    x_train, x_test, y_train, y_test, train_sources, test_sources = _split_source_stratified(
         feature_df, test_size=0.2, random_state=42
     )
+    orig_train_mask = (train_sources == "original").to_numpy()
     y = feature_df["fraudulent"].astype(int)
 
     candidates = build_candidate_pipelines()
@@ -410,7 +440,12 @@ def train_and_save(
     for name, pipeline in candidates.items():
         print(f"Running 5-fold StratifiedKFold CV + threshold tuning for {name}...")
         threshold, cv_metrics = run_cross_validation_with_tuning(
-            pipeline, x_train, y_train, n_splits=5, min_precision=0.85
+            pipeline,
+            x_train,
+            y_train,
+            n_splits=5,
+            min_precision=0.85,
+            precision_mask=orig_train_mask if orig_train_mask.any() else None,
         )
 
         print(f"Fitting {name} on full training split (threshold={threshold:.2f})...")
