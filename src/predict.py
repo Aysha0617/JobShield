@@ -47,6 +47,8 @@ def _resolve_model_file(filename: str) -> Path:
 
 PIPELINE_PATH = _resolve_model_file("jobshield_pipeline.joblib")
 METRICS_PATH = _resolve_model_file("metrics.json")
+CACHE_VERSION = "2026-12-26-v3"
+VALID_RISK_LEVELS: tuple[str, str, str] = ("Low Risk", "Borderline", "High Risk")
 
 _SHORT_DESCRIPTION_LENGTH = 200
 
@@ -61,24 +63,28 @@ _METADATA_FLAG_WEIGHTS: dict[str, int] = {
 class PredictionResult:
     """Structured prediction output returned to the JobShield UI."""
 
-    is_fake: bool
-    label: str
-    risk_level: str
-    fake_probability: float
-    real_probability: float
-    cleaned_preview: str
-    red_flags: list[str]
-    top_suspicious_terms: list[tuple[str, float]]
-    top_genuine_terms: list[tuple[str, float]]
+    is_fake: bool = False
+    label: str = "Likely Genuine Offer"
+    risk_level: str = "Low Risk"
+    fake_probability: float = 0.0
+    real_probability: float = 1.0
+    cleaned_preview: str = ""
+    red_flags: list[str] = field(default_factory=list)
+    top_suspicious_terms: list[tuple[str, float]] = field(default_factory=list)
+    top_genuine_terms: list[tuple[str, float]] = field(default_factory=list)
     red_flag_details: list[tuple[str, int]] = field(default_factory=list)
     red_flag_score: int = 0
     risk_score: int = 0
     trust_signals: list[str] = field(default_factory=list)
 
 
-@lru_cache(maxsize=1)
-def load_pipeline(pipeline_path: Path = PIPELINE_PATH) -> Pipeline:
-    """Load and cache the trained TF-IDF + classifier pipeline."""
+@lru_cache(maxsize=4)
+def load_pipeline(
+    pipeline_path: Path = PIPELINE_PATH,
+    cache_version: str = CACHE_VERSION,
+) -> Pipeline:
+    """Load and cache the trained TF-IDF + classifier pipeline (versioned)."""
+    _ = cache_version
     if not pipeline_path.exists():
         raise FileNotFoundError(
             f"Trained model not found at {pipeline_path}. Run `python -m src.train` first."
@@ -314,23 +320,39 @@ def predict_offer(
         "telecommuting": telecommuting,
     }
     combined_raw = combine_job_fields(record)
+    if not combined_raw.strip():
+        return PredictionResult()
+
     feature_df = build_feature_dataframe(pd.DataFrame([record]))
     cleaned = str(feature_df["cleaned_text"].iloc[0])
-    if not cleaned:
-        raise ValueError("Please enter enough descriptive text to analyze.")
 
-    pipeline = load_pipeline(pipeline_path)
-    if "features" in pipeline.named_steps:
-        probs = pipeline.predict_proba(feature_df[list(MODEL_FEATURE_COLS)])[0]
-    else:
-        probs = pipeline.predict_proba([cleaned])[0]
+    fake_prob = 0.0
+    real_prob = 1.0
+    is_fake = False
+    suspicious_terms: list[tuple[str, float]] = []
+    genuine_terms: list[tuple[str, float]] = []
 
-    real_prob = float(probs[0])
-    fake_prob = float(probs[1])
-    threshold = get_decision_threshold(pipeline_path)
-    is_fake = fake_prob >= threshold
+    if cleaned:
+        try:
+            pipeline = load_pipeline(pipeline_path, CACHE_VERSION)
+            if "features" in pipeline.named_steps:
+                probs = pipeline.predict_proba(feature_df[list(MODEL_FEATURE_COLS)])[0]
+            else:
+                probs = pipeline.predict_proba([cleaned])[0]
 
-    suspicious_terms, genuine_terms = _extract_top_terms(pipeline, cleaned)
+            real_prob = float(probs[0])
+            fake_prob = float(probs[1])
+            threshold = get_decision_threshold(pipeline_path)
+            is_fake = fake_prob >= threshold
+            suspicious_terms, genuine_terms = _extract_top_terms(pipeline, cleaned)
+        except Exception:
+            # Rule-based fallback if model loading or inference fails unexpectedly.
+            fake_prob = 0.0
+            real_prob = 1.0
+            is_fake = False
+            suspicious_terms = []
+            genuine_terms = []
+
     red_flag_details, red_flag_score = evaluate_red_flags(
         combined_raw,
         description=description,
@@ -351,27 +373,25 @@ def predict_offer(
         is_fake=is_fake,
     )
 
-    if is_fake:
-        label = "Fake / Suspicious Offer"
-    elif risk_level == "High Risk":
-        label = "High Risk Offer"
+    if risk_level == "High Risk":
+        label = "Fake / Suspicious Offer" if is_fake else "High Risk Signals Detected"
     elif risk_level == "Borderline":
-        label = "Borderline — Verify before you trust"
+        label = "Verify before you trust"
     else:
         label = "Likely Genuine Offer"
 
     return PredictionResult(
-        is_fake=is_fake,
+        is_fake=bool(is_fake),
         label=label,
         risk_level=risk_level,
-        fake_probability=fake_prob,
-        real_probability=real_prob,
+        fake_probability=float(fake_prob),
+        real_probability=float(real_prob),
         cleaned_preview=cleaned[:350],
-        red_flags=red_flags,
-        top_suspicious_terms=suspicious_terms,
-        top_genuine_terms=genuine_terms,
-        red_flag_details=red_flag_details,
-        red_flag_score=red_flag_score,
-        risk_score=risk_score,
-        trust_signals=trust_signals,
+        red_flags=list(red_flags),
+        top_suspicious_terms=list(suspicious_terms),
+        top_genuine_terms=list(genuine_terms),
+        red_flag_details=list(red_flag_details),
+        red_flag_score=int(red_flag_score),
+        risk_score=int(risk_score),
+        trust_signals=list(trust_signals),
     )

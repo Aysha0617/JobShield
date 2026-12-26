@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
 import pandas as pd
+from streamlit.testing.v1 import AppTest
 from app import (
     SAMPLE_GENUINE,
     SAMPLE_SUSPICIOUS,
@@ -219,9 +221,52 @@ class TestPredictionAndArtifacts(unittest.TestCase):
         self.assertNotIn("<script>", highlighted)
         self.assertIn('<mark class="js-mark">', highlighted)
 
-    def test_predict_offer_rejects_empty_text(self) -> None:
-        with self.assertRaises(ValueError):
-            predict_offer(description="   ")
+    def test_predict_offer_returns_complete_result_on_all_paths(self) -> None:
+        required_fields = (
+            "is_fake",
+            "label",
+            "risk_level",
+            "fake_probability",
+            "real_probability",
+            "cleaned_preview",
+            "red_flags",
+            "top_suspicious_terms",
+            "top_genuine_terms",
+            "red_flag_details",
+            "red_flag_score",
+            "risk_score",
+            "trust_signals",
+        )
+        samples = [
+            ("empty", ""),
+            ("whitespace", "   "),
+            ("short", "hi"),
+            ("punctuation", "..."),
+            (
+                "normal",
+                "Python Backend Intern at Acme Systems, Bengaluru. Interview over Google Meet. No fee.",
+            ),
+            (
+                "fallback_missing_model",
+                "Pay Rs 999 registration fee via UPI and message on WhatsApp.",
+            ),
+        ]
+        for case_name, text in samples:
+            kwargs: dict[str, object] = {"description": text}
+            if case_name == "fallback_missing_model":
+                kwargs["pipeline_path"] = Path("models/nonexistent_fallback_test.joblib")
+            res = predict_offer(**kwargs)  # type: ignore[arg-type]
+            for attr in required_fields:
+                self.assertTrue(hasattr(res, attr), f"{case_name} missing {attr}")
+            self.assertIn(res.risk_level, {"Low Risk", "Borderline", "High Risk"}, case_name)
+            self.assertNotIn("Medium Risk", res.risk_level)
+            self.assertNotIn("Medium Risk", res.label)
+            if res.risk_level == "Low Risk":
+                self.assertNotIn("Fake", res.label)
+                self.assertNotIn("Suspicious", res.label)
+            self.assertIsInstance(res.trust_signals, list)
+            self.assertIsInstance(res.red_flags, list)
+            self.assertIsInstance(res.red_flag_details, list)
 
     def test_detect_red_flags_and_risk_levels(self) -> None:
         flags = detect_red_flags(
@@ -460,6 +505,47 @@ class TestConceptsAndBatchCheck(unittest.TestCase):
             run_batch_check(b"")
         with self.assertRaises(ValueError):
             run_batch_check(b"title,salary\nEngineer,50000\n")
+
+    def test_app_analyzer_tab_apptest_and_no_medium_risk(self) -> None:
+        def _collect_rendered_text(at: AppTest) -> str:
+            parts: list[str] = []
+            for element_group in (at.markdown, at.metric, at.warning, at.error, at.info, at.success):
+                for el in element_group:
+                    parts.append(str(getattr(el, "value", "")))
+                    parts.append(str(getattr(el, "body", "")))
+            return "\n".join(parts)
+
+        def _click_analyze(at: AppTest) -> AppTest:
+            analyze_btn = next(b for b in at.button if b.label == "Analyze Offer")
+            return analyze_btn.click().run()
+
+        # 1. Empty input submission
+        app_path = str(Path(__file__).resolve().parent.parent / "app.py")
+        at = AppTest.from_file(app_path, default_timeout=30).run()
+        self.assertFalse(at.exception)
+        at = _click_analyze(at)
+        self.assertFalse(at.exception)
+        empty_text = _collect_rendered_text(at)
+        self.assertNotIn("Medium Risk", empty_text)
+
+        # 2. Genuine sample
+        genuine_btn = next(b for b in at.button if b.label == "Genuine")
+        at = genuine_btn.click().run()
+        at = _click_analyze(at)
+        self.assertFalse(at.exception)
+        genuine_text = _collect_rendered_text(at)
+        self.assertIn("Low Risk", genuine_text)
+        self.assertNotIn("Medium Risk", genuine_text)
+        self.assertNotIn("Low Risk — Fake", genuine_text)
+
+        # 3. Scam sample
+        scam_btn = next(b for b in at.button if b.label == "Scam")
+        at = scam_btn.click().run()
+        at = _click_analyze(at)
+        self.assertFalse(at.exception)
+        scam_text = _collect_rendered_text(at)
+        self.assertIn("High Risk", scam_text)
+        self.assertNotIn("Medium Risk", scam_text)
 
 
 if __name__ == "__main__":

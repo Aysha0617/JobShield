@@ -14,7 +14,13 @@ from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 from sklearn.metrics import accuracy_score, confusion_matrix
 
-from src.predict import METRICS_PATH, PredictionResult, load_metrics, predict_offer
+from src.predict import (
+    CACHE_VERSION,
+    METRICS_PATH,
+    PredictionResult,
+    load_metrics,
+    predict_offer,
+)
 from src.preprocess import ensure_nltk_resources
 
 st.set_page_config(
@@ -406,13 +412,21 @@ def run_batch_check(raw_bytes: bytes) -> tuple[pd.DataFrame, dict[str, Any] | No
             continue
 
         res = predict_offer(description=raw_text)
-        flags_str = "; ".join(f"{m} ({w:+d})" for m, w in res.red_flag_details) or "None"
+        res_details = getattr(res, "red_flag_details", []) or []
+        res_score = int(getattr(res, "risk_score", 0) or 0)
+        res_level = _normalize_level(
+            getattr(res, "risk_level", "Low Risk"),
+            is_fake=bool(getattr(res, "is_fake", False)),
+            risk_score=res_score,
+        )
+        res_prob = float(getattr(res, "fake_probability", 0.0) or 0.0)
+        flags_str = "; ".join(f"{m} ({w:+d})" for m, w in res_details) or "None"
         entry: dict[str, Any] = {
             "id": row_id,
             "text": raw_text[:120] + ("..." if len(raw_text) > 120 else ""),
-            "risk_score": res.risk_score,
-            "risk_level": res.risk_level,
-            "ml_probability": round(res.fake_probability, 4),
+            "risk_score": res_score,
+            "risk_level": res_level,
+            "ml_probability": round(res_prob, 4),
             "red_flags": flags_str,
         }
 
@@ -422,7 +436,7 @@ def run_batch_check(raw_bytes: bytes) -> tuple[pd.DataFrame, dict[str, Any] | No
                 if lbl in (0, 1):
                     entry["label"] = lbl
                     y_true.append(lbl)
-                    y_pred.append(1 if res.risk_level in {"Borderline", "High Risk"} else 0)
+                    y_pred.append(1 if res_level in {"Borderline", "High Risk"} else 0)
             except (TypeError, ValueError):
                 pass
         rows.append(entry)
@@ -438,11 +452,26 @@ def run_batch_check(raw_bytes: bytes) -> tuple[pd.DataFrame, dict[str, Any] | No
     return result_df, eval_summary
 
 
+def _normalize_level(
+    risk_level: object,
+    *,
+    is_fake: bool = False,
+    risk_score: int = 0,
+) -> str:
+    """Normalize risk level to Low Risk, Borderline, or High Risk cleanly."""
+    level = str(risk_level or "").strip()
+    if level == "High Risk" or risk_score >= 50:
+        return "High Risk"
+    if level == "Borderline" or is_fake or risk_score >= 35:
+        return "Borderline"
+    return "Low Risk"
+
+
 def _style_batch_risk_level(val: object) -> str:
     text = str(val)
     if text == "High Risk":
         return "background-color: rgba(239, 68, 68, 0.28); color: #FECACA; font-weight: 700;"
-    if text in {"Borderline", "Medium Risk"}:
+    if text == "Borderline":
         return "background-color: rgba(245, 158, 11, 0.25); color: #FDE68A; font-weight: 700;"
     if text == "Low Risk":
         return "background-color: rgba(16, 185, 129, 0.22); color: #A7F3D0; font-weight: 600;"
@@ -499,27 +528,40 @@ def _render_hero_header() -> None:
 
 
 def _render_risk_meter(result: PredictionResult) -> None:
-    if result.risk_level == "High Risk":
+    score = min(max(int(getattr(result, "risk_score", 0) or 0), 0), 100)
+    is_fake = bool(getattr(result, "is_fake", False))
+    level = _normalize_level(
+        getattr(result, "risk_level", "Low Risk"),
+        is_fake=is_fake,
+        risk_score=score,
+    )
+    verdict_label = str(getattr(result, "label", "") or "")
+    if level == "Low Risk" and ("fake" in verdict_label.lower() or "suspicious" in verdict_label.lower()):
+        level = "Borderline"
+
+    if level == "High Risk":
         color = "#EF4444"
         accent = "#FCA5A5"
         badge = "🚨 High Risk"
-    elif result.risk_level == "Borderline":
+        safe_label = verdict_label or "Fake / Suspicious Offer"
+    elif level == "Borderline":
         color = "#F59E0B"
         accent = "#FCD34D"
-        badge = "⚠️ Borderline (Verify before you trust)"
+        badge = "⚠️ Borderline"
+        safe_label = "Verify before you trust"
     else:
         color = "#10B981"
         accent = "#6EE7B7"
         badge = "✅ Low Risk"
+        safe_label = "Likely Genuine Offer"
 
-    score = min(max(int(result.risk_score), 0), 100)
     st.markdown(
         f"""
         <div class="js-risk-card" style="border-left: 5px solid {color};">
             <div class="js-meter-header">
                 <div>
                     <span style="color: {accent}; font-weight: 700; font-size: 1.05rem;">{badge}</span>
-                    <span style="color: #CBD5E1; margin-left: 0.6rem;">— {html.escape(result.label)}</span>
+                    <span style="color: #CBD5E1; margin-left: 0.6rem;">— {html.escape(safe_label)}</span>
                 </div>
                 <div class="js-meter-score" style="color: {color};">{score} / 100</div>
             </div>
@@ -534,12 +576,13 @@ def _render_risk_meter(result: PredictionResult) -> None:
 
 def _render_red_flag_chips(result: PredictionResult) -> None:
     st.markdown("#### Detected Red Flags")
-    if not result.red_flag_details:
+    details = getattr(result, "red_flag_details", None) or []
+    if not details:
         st.info("No common scam red-flag phrases or metadata warnings were triggered.")
         return
 
     chips: list[str] = []
-    for flag, weight in result.red_flag_details:
+    for flag, weight in details:
         if weight >= 25:
             css_class = "js-chip-high"
         elif weight >= 15:
@@ -557,7 +600,12 @@ def _render_red_flag_chips(result: PredictionResult) -> None:
 
 def _render_action_box(result: PredictionResult) -> None:
     st.markdown("#### What should I do?")
-    if result.risk_level == "High Risk":
+    level = _normalize_level(
+        getattr(result, "risk_level", "Low Risk"),
+        is_fake=bool(getattr(result, "is_fake", False)),
+        risk_score=int(getattr(result, "risk_score", 0) or 0),
+    )
+    if level == "High Risk":
         st.markdown(
             """
             <div class="js-action-box js-action-high">
@@ -572,7 +620,7 @@ def _render_action_box(result: PredictionResult) -> None:
             """,
             unsafe_allow_html=True,
         )
-    elif result.risk_level == "Borderline":
+    elif level == "Borderline":
         st.markdown(
             """
             <div class="js-action-box js-action-med">
@@ -748,45 +796,58 @@ def _render_analyzer_tab() -> None:
     st.subheader("Analysis Result")
     _render_risk_meter(result)
 
+    risk_score = int(getattr(result, "risk_score", 0) or 0)
+    fake_prob = float(getattr(result, "fake_probability", 0.0) or 0.0)
+    real_prob = float(getattr(result, "real_probability", 1.0) or 0.0)
+    risk_level = _normalize_level(
+        getattr(result, "risk_level", "Low Risk"),
+        is_fake=bool(getattr(result, "is_fake", False)),
+        risk_score=risk_score,
+    )
+    trust_signals = getattr(result, "trust_signals", None) or []
+    top_suspicious = getattr(result, "top_suspicious_terms", None) or []
+    top_genuine = getattr(result, "top_genuine_terms", None) or []
+    cleaned_preview = str(getattr(result, "cleaned_preview", "") or "")
+
     col_a, col_b, col_c, col_d = st.columns(4)
-    col_a.metric("Risk Score", f"{result.risk_score} / 100")
-    col_b.metric("Fake / Scam Probability", f"{result.fake_probability:.1%}")
-    col_c.metric("Genuine Probability", f"{result.real_probability:.1%}")
-    col_d.metric("Risk Level", result.risk_level)
+    col_a.metric("Risk Score", f"{risk_score} / 100")
+    col_b.metric("Fake / Scam Probability", f"{fake_prob:.1%}")
+    col_c.metric("Genuine Probability", f"{real_prob:.1%}")
+    col_d.metric("Risk Level", risk_level)
 
     _render_red_flag_chips(result)
-    if result.trust_signals:
+    if trust_signals:
         st.markdown("#### Trust Signals Detected")
-        for sig in result.trust_signals:
+        for sig in trust_signals:
             st.success(f"✓ {sig} *(-5 risk weight)*")
     _render_action_box(result)
 
     text_for_highlight = "\n".join(part for part in (title.strip(), description.strip()) if part)
     if text_for_highlight:
         st.markdown("#### Highlighted Suspicious Words in Offer Text")
-        highlighted_html = highlight_suspicious_text(text_for_highlight, result.top_suspicious_terms)
+        highlighted_html = highlight_suspicious_text(text_for_highlight, top_suspicious)
         st.markdown(f'<div class="js-highlight-box">{highlighted_html}</div>', unsafe_allow_html=True)
 
-    if result.top_suspicious_terms or result.top_genuine_terms:
+    if top_suspicious or top_genuine:
         st.markdown("#### Top ML Influencing Terms")
         t1, t2 = st.columns(2)
         with t1:
             st.markdown("**Terms pushing toward Fake / Suspicious**")
-            if result.top_suspicious_terms:
-                for term, score in result.top_suspicious_terms:
+            if top_suspicious:
+                for term, score in top_suspicious:
                     st.write(f"- `{term}` (+{score:.3f})")
             else:
                 st.caption("None identified.")
         with t2:
             st.markdown("**Terms pushing toward Genuine**")
-            if result.top_genuine_terms:
-                for term, score in result.top_genuine_terms:
+            if top_genuine:
+                for term, score in top_genuine:
                     st.write(f"- `{term}` (-{score:.3f})")
             else:
                 st.caption("None identified.")
 
     with st.expander("View NLTK Cleaned & Lemmatized Text"):
-        st.code(result.cleaned_preview or "(empty)", language="text")
+        st.code(cleaned_preview or "(empty)", language="text")
 
 
 def _render_model_insights_tab(metrics: dict[str, Any] | None) -> None:
@@ -1010,13 +1071,14 @@ def _render_footer() -> None:
 
 
 @st.cache_resource
-def init_nltk() -> None:
-    """Ensure required NLTK corpora and tokenizers are downloaded once."""
+def init_nltk(cache_version: str = CACHE_VERSION) -> None:
+    """Ensure required NLTK corpora and tokenizers are downloaded once (versioned)."""
+    _ = cache_version
     ensure_nltk_resources()
 
 
 def main() -> None:
-    init_nltk()
+    init_nltk(CACHE_VERSION)
     _init_form_state()
     st.markdown(_CUSTOM_CSS, unsafe_allow_html=True)
 
